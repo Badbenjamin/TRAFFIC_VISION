@@ -57,7 +57,7 @@ if not vcap.isOpened():
 # image processing functions
 # split into process frame, 
 # - takes frame and result, returns an object of objects for each detected object
-# - 
+# - later, make a function that composites the objects onto the final frame. 
 def processFrame(frame, H, W, result):
     img = frame
     # img_copy = img.copy()
@@ -144,6 +144,7 @@ def quantize(frame):
 # video loop 
 while(True):
     # log start time
+    # do i want to use frames or time for animations? 
     start = time.perf_counter()
 
     # Capture frame-by-frame
