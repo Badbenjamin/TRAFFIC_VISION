@@ -6,6 +6,7 @@ from ultralytics import YOLO
 import math
 from sklearn.cluster import KMeans
 from sklearn.utils import shuffle
+from collections import deque
 
 model = YOLO("yolov8n-seg.pt") 
 
@@ -61,6 +62,7 @@ if not vcap.isOpened():
 def processFrame(frame, H, W, result):
     img = frame
     # img_copy = img.copy()
+
     # INIT MASKS
     obj1_bg0_mask = np.zeros((H,W), np.uint8)
     object_color_layer_mask = np.zeros_like(img)
@@ -111,10 +113,53 @@ def processFrame(frame, H, W, result):
 
     return img   
 
-        
+
+detected_vehicles_dict = {}
+
+def create_detected_vehicle_dict(result):
+
+    if result.masks.xy is not None and result.boxes.id is not None:
+            new_vehicle_dict = {
+                     'id' : None,
+                     'polys' : [],
+                     "xy_coords" : []
+                }
             
-        
-        
+            object_ids = result.boxes.id.int().cpu().tolist()
+            masks_xy = result.masks.xy
+            for obj_id, poly in zip(object_ids, masks_xy):
+
+                polygon_points = poly.astype(np.int32)
+
+                M = cv2.moments(polygon_points)
+                if M["m00"] != 0:
+                    x = int(M["m10"] / M["m00"])
+                    y = int(M["m01"] / M["m00"])
+
+                xy_tuple = (x,y)
+
+                new_vehicle_dict['id'] = obj_id
+                new_vehicle_dict['polys'].append(polygon_points)
+                new_vehicle_dict['xy_coords'].append(xy_tuple)
+
+                if obj_id not in detected_vehicles_dict:
+                     detected_vehicles_dict[obj_id] = new_vehicle_dict
+                else:
+                     detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
+                     detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
+
+def clear_expired_detected_objects(result, detected_vehicles_dict):
+    if result.boxes.id is not None and len(detected_vehicles_dict) > 0:
+        current_detected_object_ids = result.boxes.id.int().cpu().tolist()
+        saved_detected_object_ids = list(detected_vehicles_dict.keys())
+
+        for saved_object_id in saved_detected_object_ids:
+            if saved_object_id not in current_detected_object_ids:
+                del detected_vehicles_dict[saved_object_id]
+    else:
+         return
+               
+               
 
 # SHOULD I SPLIT THIS UP SO IT DOESN'T FIT ON EVERY FRAME?
 def quantize(frame):
@@ -141,6 +186,12 @@ def quantize(frame):
     # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
+# TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
+current_frame_number = 0
+# prev_frames_array[-1] newest frame
+# prev_frames_array[0] oldest frame 
+prev_frames_array = deque(maxlen=30)
+
 # video loop 
 while(True):
     # log start time
@@ -151,9 +202,10 @@ while(True):
     # ret is 'return' boolean true if captured, false if not
     ret, frame = vcap.read()
     H, W = frame.shape[:2]
+
     
     if not ret or frame is not None:
-
+        # print('cfn', current_frame_number)
         # bilateral filter blurs image while preserving edges
         filtered_frame = cv2.bilateralFilter(frame, 14, 50, 50)
         
@@ -168,15 +220,25 @@ while(True):
 
         # print(f"done in {time.time() - model_time:0.3f}s.")
         # NEW IMAGE
-        detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
 
+        detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
+        create_detected_vehicle_dict(result_w_tracking)
+        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict)
+        # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['xy_coords']) for vehicle_id in list(detected_vehicles_dict)]
         quantized_frame = quantize(detections_frame)
 
         # Display the resulting frame
         cv2.imshow('frame', quantized_frame)
+       
+        # cache previous (30) frames
+        prev_frames_array.append(frame.copy())
+        # print(detected_vehicles_dict.keys())
+
         # wait only for whatever time is left in this frame's budget
         elapsed = time.perf_counter() - start
         delay_ms = max(1, int((frame_time - elapsed) * 1000))
+        # count total frames
+        current_frame_number += 1
         # Press q to close the video windows before it ends if you want
         if cv2.waitKey(delay_ms) & 0xFF == ord('q'):
             break
