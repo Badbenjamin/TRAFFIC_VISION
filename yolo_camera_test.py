@@ -11,26 +11,26 @@ from collections import deque
 model = YOLO("yolov8n-seg.pt") 
 
 # Henry Hudson Pkwy at W. 138 Street
-# url = 'https://s9.nysdot.skyvdn.com/rtplive/R11_231/playlist.m3u8'
+# url_1 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_231/playlist.m3u8'
 # Henry Hudson Pkwy at La Salle Street
-# url2 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_258/playlist.m3u8'
+url_2 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_258/playlist.m3u8'
 
 url_3 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_259/playlist.m3u8'
 # Open a sample video available in sample-videos
 # Henry Hudson Pkwy at W. 150 St
-# url4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
+url_4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
 
 # Henry Hudson Pkwy at W. 66 Street
-url5 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_242/playlist.m3u8'
+url_5 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_242/playlist.m3u8'
 # Henry Hudson Pkwy at W. 177 Street
 url_6 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_267/playlist.m3u8'
 
 # harlem river drive
-url_7 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_153/playlist.m3u8'
+# url_7 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_153/playlist.m3u8'
 # ts
 # ts_url = 'https://nyctmc.org/api/cameras/1927b469-e2dc-4943-a70c-e6e52fd4c48c/image'
 # west st
-url_8 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_275/playlist.m3u8'
+# url_8 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_275/playlist.m3u8'
 
 # tz bridge I87 NB NYSTA Gov. Cuomo Bridge MM 13.3
 url_9 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_083/playlist.m3u8'
@@ -47,7 +47,11 @@ height = int(vcap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 print(f"Width: {width}")
 print(f"Height: {height}")
 
-
+# TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
+current_frame_number = 0
+# prev_frames_array[-1] newest frame
+# prev_frames_array[0] oldest frame 
+prev_frames_array = deque(maxlen=30)
 
 TARGET_FPS = source_frame_rate
 frame_time = 1.0 / TARGET_FPS
@@ -92,7 +96,7 @@ def processFrame(frame, H, W, result):
                         # Draw object ID
                         cv2.putText(
                             frame,
-                            f"ID: {obj_id}",
+                            f"ID: {cx, cy}",
                             (cx, cy),
                             cv2.FONT_HERSHEY_SIMPLEX,
                             0.8,
@@ -116,11 +120,12 @@ def processFrame(frame, H, W, result):
 
 detected_vehicles_dict = {}
 
-def create_detected_vehicle_dict(result):
+def create_detected_vehicle_dict(result, current_frame_number):
 
-    if result.masks.xy is not None and result.boxes.id is not None:
+    if result.masks is not None and result.boxes.id is not None:
             new_vehicle_dict = {
                      'id' : None,
+                     'last_recorded_frame' : None,
                      'polys' : [],
                      "xy_coords" : []
                 }
@@ -139,6 +144,7 @@ def create_detected_vehicle_dict(result):
                 xy_tuple = (x,y)
 
                 new_vehicle_dict['id'] = obj_id
+                new_vehicle_dict['last_recorded_frame'] = current_frame_number
                 new_vehicle_dict['polys'].append(polygon_points)
                 new_vehicle_dict['xy_coords'].append(xy_tuple)
 
@@ -148,15 +154,21 @@ def create_detected_vehicle_dict(result):
                      detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
                      detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
 
-def clear_expired_detected_objects(result, detected_vehicles_dict):
+def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame_number):
+    
     if result.boxes.id is not None and len(detected_vehicles_dict) > 0:
         current_detected_object_ids = result.boxes.id.int().cpu().tolist()
         saved_detected_object_ids = list(detected_vehicles_dict.keys())
 
         for saved_object_id in saved_detected_object_ids:
-            if saved_object_id not in current_detected_object_ids:
+            frame_delta = int(current_frame_number) - int(detected_vehicles_dict[saved_object_id]['last_recorded_frame'])
+            # print('frame delt', saved_object_id, frame_delta)
+            # delete object if it is not in current results AND last frame has not been updated for 30 frames or more
+            if saved_object_id not in current_detected_object_ids and frame_delta >= 30:
+                # print('deleted', saved_object_id, frame_delta)
                 del detected_vehicles_dict[saved_object_id]
     else:
+         print('no results')
          return
                
                
@@ -186,11 +198,7 @@ def quantize(frame):
     # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
-# TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
-current_frame_number = 0
-# prev_frames_array[-1] newest frame
-# prev_frames_array[0] oldest frame 
-prev_frames_array = deque(maxlen=30)
+
 
 # video loop 
 while(True):
@@ -222,9 +230,10 @@ while(True):
         # NEW IMAGE
 
         detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
-        create_detected_vehicle_dict(result_w_tracking)
-        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict)
-        # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['xy_coords']) for vehicle_id in list(detected_vehicles_dict)]
+        create_detected_vehicle_dict(result_w_tracking, current_frame_number)
+        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
+        # print([(detected_vehicle_id, detected_vehicles_dict[detected_vehicle_id]['last_recorded_frame']) for detected_vehicle_id in detected_vehicles_dict])
+        # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['last_recorded_frame']) for vehicle_id in list(detected_vehicles_dict)]
         quantized_frame = quantize(detections_frame)
 
         # Display the resulting frame
