@@ -53,9 +53,10 @@ detected_vehicles_dict = {}
 
 # TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
 current_frame_number = 0
+trail_lenght_frames = 30
 # prev_frames_array[-1] newest frame
 # prev_frames_array[0] oldest frame 
-prev_frames_array = deque(maxlen=30)
+prev_frames_array = deque(maxlen=trail_lenght_frames)
 
 TARGET_FPS = source_frame_rate
 frame_time = 1.0 / TARGET_FPS
@@ -153,70 +154,78 @@ def create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict
 def mapV(value, inMin, inMax, outMin, outMax):
     return outMin + (outMax - outMin)*((value - inMin)/(inMax - inMin))
     
-        
+# might need to add bounding boxes to improve performance so as not to copy whole images for composite
 def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
     img = frame.copy()
-    # img_copy = img.copy()
-
-    # INIT MASKS
-    # obj1_bg0_mask = np.zeros((H,W), np.uint8)
-    # object_color_layer_mask = np.zeros_like(img)
+    
 
     if object_ids_sorted_close_to_far_array is not None and len(detected_vehicles_dict.keys()) > 0 and len(prev_frames_array) > 0:
-        # print(len(detected_vehicles_dict))
-        # print(len(object_ids_array_sorted_close_to_far))
+        
         # loop through array of sorted object ids, starting with FURTHEST
         # draw furhtest objects first so closer ones can be layerd on top
-        reversed_prev_frames_array = list(prev_frames_array)[::-1]
+        prev_frames_newest_to_oldest = list(prev_frames_array)[::-1]
         array_sorted_far_to_close = object_ids_sorted_close_to_far_array[::-1]
         for i, detected_object_id in enumerate(array_sorted_far_to_close):
             current_object = detected_vehicles_dict[detected_object_id]
             # polys, oldest [-1], newest [0] should only be 30 long
-            current_object_polygons_array = current_object['polys']
+            current_object_polygons_array = list(current_object['polys'])
             # reverse so that newest is drawn on first and older ones are put on top?
             polygons_newest_to_oldest = current_object_polygons_array[::-1]
             # loop through each object's polygons array
             # refer to the prev frames array (newest frame [-1], oldest [0]) 
             # composite the old pixels onto the new one
             # will need to reverse something depending on VEHICLE DIRECTION ****
-            if len(reversed_prev_frames_array) >= len(polygons_newest_to_oldest):
+            if len(prev_frames_newest_to_oldest) >= len(polygons_newest_to_oldest):
                 for j, polygon_points in enumerate(polygons_newest_to_oldest):
                     # buffer so that old objects can still draw from the 30 frame cache?
-                    if j <= 15:
+                    if j <= trail_lenght_frames:
                         # grab frame that correstponds to when poly was recorded
-                        # print('j',j, 'len', len(prev_frames_array))
-                        # reverse? 
-                        
-                        frame_from_the_past = reversed_prev_frames_array[j]
+                        frame_from_the_past = prev_frames_newest_to_oldest[j]
+                        # masked_pxls_from_past = frame_from_the_past[j][y0:y1, x0:x1]  
+
+                        # CLAUDE
+                        poly32 = np.asarray(polygon_points, np.int32)
+                        x, y, w, h = cv2.boundingRect(poly32)
+                        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+                        if x1 <= x0 or y1 <= y0:
+                            continue
                         # init masks
-                        obj1_bg0_mask = np.zeros((H,W), np.uint8)
-                        object_color_layer_mask = np.zeros_like(img)
-                        # draw colored pixels 
-                        red   = math.sin(j + 0) * 127 + 128
-                        green = math.sin(j + 2) * 127 + 128
-                        blue  = math.sin(j + 4) * 127 + 128
-                        cv2.fillPoly(object_color_layer_mask, [polygon_points], (int(blue), int(green), int(red))) 
+                        # obj1_bg0_mask = np.zeros((H,W), np.uint8) # old code
+                        # obj1_bg0_mask = np.zeros((y1 - y0, x1 - x0), np.uint8) # OLD CODE
+                        mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+                        
                         # assign 1s to object, 0s to bg
-                        cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1)
+                        # cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1) # OLD CODE
+                        cv2.fillPoly(mask, [poly32 - (x0, y0)], 255) # CLAUDE
 
                         # convert bg fg mask to boolean arrays
-                        background0_foreground1_mask_boolean_array = np.where(obj1_bg0_mask == 1, True, False)
+                        # background0_foreground1_mask_boolean_array = np.where(obj1_bg0_mask == 1, True, False) # OLD CODE
                         
                         # COMBINE LAYERS 
-                        just_object =  np.full_like(img, (0, 0, 0))
-                        just_object[background0_foreground1_mask_boolean_array] = frame_from_the_past[background0_foreground1_mask_boolean_array]
-                        # cv2.addWeighted(src1, alpha, src2, beta, gamma)
+                        # just_object =  np.full_like(img, (0, 0, 0))
+                        # just_object[background0_foreground1_mask_boolean_array] = frame_from_the_past[background0_foreground1_mask_boolean_array]
+                       
                         # as j approaches 10, blend just object more with origininal img 
-                        FADE_FRAMES = 15                               # same cutoff as your `if j <= 10`
+                                           
 
                         # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
-                        visibility = max(0.0, 1.0 - j / FADE_FRAMES)
+                        visibility = max(0.0, 1.0 - j / trail_lenght_frames)
+
+                        # OLD CODE
                         # tinted_object = cv2.addWeighted(just_object, .5, object_color_layer_mask, visibility, 0)
                         # mix the tinted cutout with whatever is already in img
-                        blended = cv2.addWeighted(just_object, visibility, img, 1.0 - visibility, 0)
-                        img[background0_foreground1_mask_boolean_array] = blended[background0_foreground1_mask_boolean_array]
+                        # blended = cv2.addWeighted(just_object, visibility, img, 1.0 - visibility, 0)
+                        # img[background0_foreground1_mask_boolean_array] = blended[background0_foreground1_mask_boolean_array]
+
+                        # CLAUDE
+                        object = img[y0:y1, x0:x1]                             # view, not a copy
+                        old = frame_from_the_past[y0:y1, x0:x1]
+                        blended = cv2.addWeighted(old, visibility, object, 1.0 - visibility, 0)
+                        cv2.copyTo(blended, mask, object)
     # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
-    return img
+        return img
+    else:
+        return img
 
 
 
@@ -226,7 +235,7 @@ def create_detected_vehicle_dict(result, current_frame_number):
             new_vehicle_dict = {
                      'id' : None,
                      'last_recorded_frame' : None,
-                     'polys' : [],
+                     'polys' : deque(maxlen=trail_lenght_frames),
                      "xy_coords" : []
                 }
             
@@ -255,7 +264,7 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
 
 def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame_number):
-    max_frames = 15
+    max_frames = trail_lenght_frames * 2
     if result.boxes.id is not None and len(detected_vehicles_dict) > 0:
         current_detected_object_ids = result.boxes.id.int().cpu().tolist()
         saved_detected_object_ids = list(detected_vehicles_dict.keys())
@@ -335,12 +344,12 @@ while(True):
         
         # detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
         create_detected_vehicle_dict(result_w_tracking, current_frame_number)
-
+        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
         
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
         image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
 
-        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
+        
         # print(object_ids_array_sorted_close_to_far)
         # print(len(detected_vehicles_dict.keys()))
         # print([(detected_vehicle_id, detected_vehicles_dict[detected_vehicle_id]['last_recorded_frame']) for detected_vehicle_id in detected_vehicles_dict])
