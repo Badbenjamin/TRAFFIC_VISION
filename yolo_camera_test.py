@@ -18,7 +18,7 @@ url_2 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_258/playlist.m3u8'
 url_3 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_259/playlist.m3u8'
 # Open a sample video available in sample-videos
 # Henry Hudson Pkwy at W. 150 St
-url_4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
+# url_4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
 
 # Henry Hudson Pkwy at W. 66 Street
 url_5 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_242/playlist.m3u8'
@@ -149,6 +149,9 @@ def create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict
     object_id_dist_tuple_array_close_to_far = sorted(object_id_distance_tuple_array, key=lambda tuple: tuple[1], reverse=True)
     object_ids_sorted_by_distance_close_to_far = [object_id_dist[0] for object_id_dist in object_id_dist_tuple_array_close_to_far]
     return object_ids_sorted_by_distance_close_to_far
+
+def mapV(value, inMin, inMax, outMin, outMax):
+    return outMin + (outMax - outMin)*((value - inMin)/(inMax - inMin))
     
         
 def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
@@ -164,41 +167,55 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
         # print(len(object_ids_array_sorted_close_to_far))
         # loop through array of sorted object ids, starting with FURTHEST
         # draw furhtest objects first so closer ones can be layerd on top
+        reversed_prev_frames_array = list(prev_frames_array)[::-1]
         array_sorted_far_to_close = object_ids_sorted_close_to_far_array[::-1]
         for i, detected_object_id in enumerate(array_sorted_far_to_close):
             current_object = detected_vehicles_dict[detected_object_id]
-            # polys, oldest [0], newest [-1] should only be 30 long
+            # polys, oldest [-1], newest [0] should only be 30 long
             current_object_polygons_array = current_object['polys']
             # reverse so that newest is drawn on first and older ones are put on top?
             polygons_newest_to_oldest = current_object_polygons_array[::-1]
             # loop through each object's polygons array
             # refer to the prev frames array (newest frame [-1], oldest [0]) 
             # composite the old pixels onto the new one
-            # will need to reverse something depending on vehicle direction
-            if len(prev_frames_array) >= len(polygons_newest_to_oldest):
+            # will need to reverse something depending on VEHICLE DIRECTION ****
+            if len(reversed_prev_frames_array) >= len(polygons_newest_to_oldest):
                 for j, polygon_points in enumerate(polygons_newest_to_oldest):
-                    # grab frame that correstponds to when poly was recorded
-                    # print('j',j, 'len', len(prev_frames_array))
-                    frame_from_the_past = prev_frames_array[j]
-                    # init masks
-                    obj1_bg0_mask = np.zeros((H,W), np.uint8)
-                    object_color_layer_mask = np.zeros_like(frame_from_the_past)
-                    # draw colored pixels 
-                    red   = math.sin(j + 0) * 127 + 128
-                    green = math.sin(j + 2) * 127 + 128
-                    blue  = math.sin(j + 4) * 127 + 128
-                    cv2.fillPoly(object_color_layer_mask, [polygon_points], (int(blue), int(green), int(red))) 
-                    # create mask 
-                    cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1)
+                    # buffer so that old objects can still draw from the 30 frame cache?
+                    if j <= 15:
+                        # grab frame that correstponds to when poly was recorded
+                        # print('j',j, 'len', len(prev_frames_array))
+                        # reverse? 
+                        
+                        frame_from_the_past = reversed_prev_frames_array[j]
+                        # init masks
+                        obj1_bg0_mask = np.zeros((H,W), np.uint8)
+                        object_color_layer_mask = np.zeros_like(img)
+                        # draw colored pixels 
+                        red   = math.sin(j + 0) * 127 + 128
+                        green = math.sin(j + 2) * 127 + 128
+                        blue  = math.sin(j + 4) * 127 + 128
+                        cv2.fillPoly(object_color_layer_mask, [polygon_points], (int(blue), int(green), int(red))) 
+                        # assign 1s to object, 0s to bg
+                        cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1)
 
-                    # convert bg fg mask to boolean arrays
-                    background0_foreground1_mask_boolean_array = np.where(obj1_bg0_mask == 1, True, False)
+                        # convert bg fg mask to boolean arrays
+                        background0_foreground1_mask_boolean_array = np.where(obj1_bg0_mask == 1, True, False)
+                        
+                        # COMBINE LAYERS 
+                        just_object =  np.full_like(img, (0, 0, 0))
+                        just_object[background0_foreground1_mask_boolean_array] = frame_from_the_past[background0_foreground1_mask_boolean_array]
+                        # cv2.addWeighted(src1, alpha, src2, beta, gamma)
+                        # as j approaches 10, blend just object more with origininal img 
+                        FADE_FRAMES = 15                               # same cutoff as your `if j <= 10`
 
-                    # COMBINE LAYERS 
-                    just_objects =  np.full_like(img, (0, 0, 0))
-                    just_objects[background0_foreground1_mask_boolean_array] = img.copy()[background0_foreground1_mask_boolean_array]
-                    tinted_objects = cv2.addWeighted(just_objects, 0.5, object_color_layer_mask, 0.5, 0)
-                    img[background0_foreground1_mask_boolean_array] = tinted_objects[background0_foreground1_mask_boolean_array]
+                        # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
+                        visibility = max(0.0, 1.0 - j / FADE_FRAMES)
+                        # tinted_object = cv2.addWeighted(just_object, .5, object_color_layer_mask, visibility, 0)
+                        # mix the tinted cutout with whatever is already in img
+                        blended = cv2.addWeighted(just_object, visibility, img, 1.0 - visibility, 0)
+                        img[background0_foreground1_mask_boolean_array] = blended[background0_foreground1_mask_boolean_array]
+    # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
     return img
 
 
@@ -238,7 +255,7 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
 
 def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame_number):
-    
+    max_frames = 15
     if result.boxes.id is not None and len(detected_vehicles_dict) > 0:
         current_detected_object_ids = result.boxes.id.int().cpu().tolist()
         saved_detected_object_ids = list(detected_vehicles_dict.keys())
@@ -247,7 +264,7 @@ def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame
             frame_delta = int(current_frame_number) - int(detected_vehicles_dict[saved_object_id]['last_recorded_frame'])
             # print('frame delt', saved_object_id, frame_delta)
             # delete object if it is not in current results AND last frame has not been updated for 30 frames or more
-            if saved_object_id not in current_detected_object_ids and frame_delta >= 30:
+            if saved_object_id not in current_detected_object_ids and frame_delta >= max_frames:
                 # print('deleted', saved_object_id, frame_delta)
                 del detected_vehicles_dict[saved_object_id]
     else:
@@ -258,7 +275,7 @@ def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame
 
 # SHOULD I SPLIT THIS UP SO IT DOESN'T FIT ON EVERY FRAME?
 def quantize(frame):
-    n_colors = 16
+    n_colors = 32
     img = frame.copy() 
     img_RBG = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     # normalize pixels from 0-1
@@ -319,17 +336,19 @@ while(True):
         # detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
         create_detected_vehicle_dict(result_w_tracking, current_frame_number)
 
-        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
+        
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
         image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
+
+        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
         # print(object_ids_array_sorted_close_to_far)
         # print(len(detected_vehicles_dict.keys()))
         # print([(detected_vehicle_id, detected_vehicles_dict[detected_vehicle_id]['last_recorded_frame']) for detected_vehicle_id in detected_vehicles_dict])
         # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['last_recorded_frame']) for vehicle_id in list(detected_vehicles_dict)]
-        quantized_frame = quantize(image_with_trails)
+        # quantized_frame = quantize(image_with_trails)
 
         # Display the resulting frame
-        cv2.imshow('frame', quantized_frame)
+        cv2.imshow('frame', image_with_trails)
        
         
 
