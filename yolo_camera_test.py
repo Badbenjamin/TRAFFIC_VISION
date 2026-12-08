@@ -23,7 +23,7 @@ url_3 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_259/playlist.m3u8'
 # Henry Hudson Pkwy at W. 66 Street
 url_5 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_242/playlist.m3u8'
 # Henry Hudson Pkwy at W. 177 Street
-url_6 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_267/playlist.m3u8'
+# url_6 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_267/playlist.m3u8'
 
 # harlem river drive
 # url_7 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_153/playlist.m3u8'
@@ -36,9 +36,9 @@ url_6 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_267/playlist.m3u8'
 url_9 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_083/playlist.m3u8'
 
 # at north of croton 
-url_10 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_098/playlist.m3u8'
+# url_10 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_098/playlist.m3u8'
 
-
+# 2 
 vcap = cv2.VideoCapture(url_2, cv2.CAP_FFMPEG)
 
 source_frame_rate = vcap.get(cv2.CAP_PROP_FPS)
@@ -53,7 +53,7 @@ detected_vehicles_dict = {}
 
 # TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
 current_frame_number = 0
-trail_lenght_frames = 30
+trail_lenght_frames = 25
 # prev_frames_array[-1] newest frame
 # prev_frames_array[0] oldest frame 
 prev_frames_array = deque(maxlen=trail_lenght_frames)
@@ -124,6 +124,7 @@ def processFrame(frame, H, W, result):
     return img
 
 
+
 # return sorted list of obj ids by distance from camera?
 # add key that is dist from cam to each obj? 
 def create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict):
@@ -153,6 +154,70 @@ def create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict
 
 def mapV(value, inMin, inMax, outMin, outMax):
     return outMin + (outMax - outMin)*((value - inMin)/(inMax - inMin))
+
+# return TOWARDS or AWAY
+def return_direction(current_object, frame_range, current_frame):
+    # should closer objects have a higher px movement threshold than further away objects? 
+    
+    current_object_id = current_object['id']
+    current_object_xy_array = current_object['xy_coords']
+    current_object_last_frame = current_object['last_recorded_frame']
+    close_threshold = 5
+    far_threshold = 1
+    # print(current_object_last_frame)
+    if len(current_object_xy_array) >= frame_range:
+        current_frame_y = current_object_xy_array[-1][1]
+        # 
+        prev_coord_index = len(current_object_xy_array) - frame_range
+        prev_frame_y = current_object_xy_array[prev_coord_index][1]
+        # print(last_frame_xy, prev_frame_xy)
+        # print(current_object_id, last_frame_y, three_frames_ago_y)
+        threshold_px = mapV(current_frame_y, 0, height, close_threshold, far_threshold)
+        print(current_object_id, threshold_px, current_frame_y, prev_frame_y)
+        y_delta = current_frame_y - prev_frame_y
+        # pos is away neg is towards 
+
+
+        if y_delta < 0 and abs(y_delta) > threshold_px:
+            return ("AWAY", current_object_id)
+        elif y_delta > 0 and abs(y_delta) > threshold_px: 
+            return ("TOWARDS", current_object_id)
+        elif abs(y_delta) < threshold_px:
+            return ("NO_MOVEMENT", current_object_id)
+        elif (current_frame - current_object_last_frame) > 3:
+            # should be able to tell the difference between a lost object and a stopped object
+            return ("LOST", current_object_id)
+        else:
+            return("OTHER", current_object_id)
+    else: 
+        return ("Not Enough Info", current_object_id)
+
+# label
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+DIRECTION_COLORS = {              # BGR
+    "TOWARDS": (0, 0, 255),       # red
+    "AWAY": (0, 200, 0),          # green
+    "NO_DIRECTION": (200, 200, 200),
+}
+
+# clauds lable drawer 
+def draw_labels(img, H, W, font_scale=0.5, thickness=1):
+    for object_id, obj in detected_vehicles_dict.items():
+        if not obj['xy_coords']:
+            continue
+
+        x, y = obj['xy_coords'][-1][:2]
+        direction = obj.get('direction', 'NO_DIRECTION')
+        text = f"ID {object_id} {direction}"
+
+        (tw, th), base = cv2.getTextSize(text, FONT, font_scale, thickness)
+        tx = int(min(max(x, 0), W - tw - 4))
+        ty = int(min(max(y, th + 2), H - base - 2))
+
+        cv2.rectangle(img, (tx - 2, ty - th - 2), (tx + tw + 2, ty + base), (0, 0, 0), -1)
+        cv2.putText(img, text, (tx, ty), FONT, font_scale,
+                    DIRECTION_COLORS.get(direction, (255, 255, 255)), thickness, cv2.LINE_AA)
+    return img
     
 # might need to add bounding boxes to improve performance so as not to copy whole images for composite
 def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
@@ -170,14 +235,29 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
             # polys, oldest [-1], newest [0] should only be 30 long
             current_object_polygons_array = list(current_object['polys'])
             # reverse so that newest is drawn on first and older ones are put on top?
-            polygons_newest_to_oldest = current_object_polygons_array[::-1]
-            # loop through each object's polygons array
-            # refer to the prev frames array (newest frame [-1], oldest [0]) 
-            # composite the old pixels onto the new one
+            # direction = return_direction(current_object)[0]
+            # print(detected_object_id)
+            # print(direction_and_id)
+            # direction = current_object['direction']
+            # print(detected_object_id, direction)
+            polygons = current_object_polygons_array[::-1]
+            # if direction == "AWAY":  
+            #     polygons = current_object_polygons_array
+            # elif direction == "TOWARDS":
+            #     polygons = current_object_polygons_array[::-1]
+            # elif direction == "NO_DIRECTION":
+            #     # how to handle this?
+            #     polygons = current_object_polygons_array
+            # else:
+            #     polygons = current_object_polygons_array
+            x = current_object['xy_coords'][-1][0]
+            y = current_object['xy_coords'][-1][1]
+
             # will need to reverse something depending on VEHICLE DIRECTION ****
-            if len(prev_frames_newest_to_oldest) >= len(polygons_newest_to_oldest):
-                for j, polygon_points in enumerate(polygons_newest_to_oldest):
+            if len(prev_frames_newest_to_oldest) >= len(polygons):
+                for j, polygon_points in enumerate(polygons):
                     # buffer so that old objects can still draw from the 30 frame cache?
+                    # what if frames (poly save) are skipped but object is still tracked?
                     if j <= trail_lenght_frames:
                         # grab frame that correstponds to when poly was recorded
                         frame_from_the_past = prev_frames_newest_to_oldest[j]
@@ -185,6 +265,7 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
 
                         # CLAUDE
                         poly32 = np.asarray(polygon_points, np.int32)
+                        # return smallest rect containing the object in x,y, width, height format (top left corner plus w & h)
                         x, y, w, h = cv2.boundingRect(poly32)
                         x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
                         if x1 <= x0 or y1 <= y0:
@@ -196,32 +277,21 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                         
                         # assign 1s to object, 0s to bg
                         # cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1) # OLD CODE
-                        cv2.fillPoly(mask, [poly32 - (x0, y0)], 255) # CLAUDE
-
-                        # convert bg fg mask to boolean arrays
-                        # background0_foreground1_mask_boolean_array = np.where(obj1_bg0_mask == 1, True, False) # OLD CODE
-                        
-                        # COMBINE LAYERS 
-                        # just_object =  np.full_like(img, (0, 0, 0))
-                        # just_object[background0_foreground1_mask_boolean_array] = frame_from_the_past[background0_foreground1_mask_boolean_array]
-                       
-                        # as j approaches 10, blend just object more with origininal img 
+                        cv2.fillPoly(mask, [poly32 - (x0, y0)], 255) #
                                            
 
                         # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
                         visibility = max(0.0, 1.0 - j / trail_lenght_frames)
 
-                        # OLD CODE
-                        # tinted_object = cv2.addWeighted(just_object, .5, object_color_layer_mask, visibility, 0)
-                        # mix the tinted cutout with whatever is already in img
-                        # blended = cv2.addWeighted(just_object, visibility, img, 1.0 - visibility, 0)
-                        # img[background0_foreground1_mask_boolean_array] = blended[background0_foreground1_mask_boolean_array]
 
                         # CLAUDE
                         object = img[y0:y1, x0:x1]                             # view, not a copy
                         old = frame_from_the_past[y0:y1, x0:x1]
                         blended = cv2.addWeighted(old, visibility, object, 1.0 - visibility, 0)
+                        
                         cv2.copyTo(blended, mask, object)
+                
+
     # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
         return img
     else:
@@ -234,7 +304,9 @@ def create_detected_vehicle_dict(result, current_frame_number):
     if result.masks is not None and result.boxes.id is not None:
             new_vehicle_dict = {
                      'id' : None,
+                     'first_recorded_frame' : None,
                      'last_recorded_frame' : None,
+                     'direction' : None,
                      'polys' : deque(maxlen=trail_lenght_frames),
                      "xy_coords" : []
                 }
@@ -257,30 +329,91 @@ def create_detected_vehicle_dict(result, current_frame_number):
                 new_vehicle_dict['polys'].append(polygon_points)
                 new_vehicle_dict['xy_coords'].append(xy_tuple)
 
+
                 if obj_id not in detected_vehicles_dict:
                      detected_vehicles_dict[obj_id] = new_vehicle_dict
+                     detected_vehicles_dict[obj_id]['first_recorded_frame'] = current_frame_number
                 else:
                      detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
                      detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
+                     detected_vehicles_dict[obj_id]['last_recorded_frame'] = current_frame_number
+                    #  how do i write direction? 
+                     lookup_window = 3
+                     if len(detected_vehicles_dict[obj_id]['xy_coords']) >= lookup_window:
+                         detected_vehicles_dict[obj_id]['direction'] = return_direction(detected_vehicles_dict[obj_id], lookup_window, current_frame_number)[0]
+    # print('first&last', obj_id, detected_vehicles_dict[obj_id]['first_recorded_frame'], detected_vehicles_dict[obj_id]['last_recorded_frame'])
 
 def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame_number):
-    max_frames = trail_lenght_frames * 2
+    print(detected_vehicles_dict.keys())
+    # IF OBJECT NOT DETECTED POP OLDEST POLYS FOR EACH FRAME PAST LAST RECORDED FRAME?
+    # pay attention to this. Am I letting old objects linger too long in the draw loop
+    # what if they are cleared after the length of their poly array? 
+    # max_frames = trail_lenght_frames + (trail_lenght_frames /2)
     if result.boxes.id is not None and len(detected_vehicles_dict) > 0:
         current_detected_object_ids = result.boxes.id.int().cpu().tolist()
         saved_detected_object_ids = list(detected_vehicles_dict.keys())
 
-        for saved_object_id in saved_detected_object_ids:
+        for saved_object_id in saved_detected_object_ids :
+            # current_frame_number = detected_vehicles_dict[saved_object_id]['last_recorded_frame']
+            # print(current_frame_number)
             frame_delta = int(current_frame_number) - int(detected_vehicles_dict[saved_object_id]['last_recorded_frame'])
-            # print('frame delt', saved_object_id, frame_delta)
+            print('frame delt', saved_object_id, frame_delta)
             # delete object if it is not in current results AND last frame has not been updated for 30 frames or more
-            if saved_object_id not in current_detected_object_ids and frame_delta >= max_frames:
+            if frame_delta >= trail_lenght_frames and (len(detected_vehicles_dict[saved_object_id]['polys']) > 0):
                 # print('deleted', saved_object_id, frame_delta)
+                # del detected_vehicles_dict[saved_object_id]
+                # if (len(detected_vehicles_dict[saved_object_id]['polys']) >= frame_delta):
+                    # n = min(frame_delta, len(detected_vehicles_dict[saved_object_id]['polys']), len(prev_frames_array))  
+                    # for item in range(n):
+                        # print(len(detected_vehicles_dict[saved_object_id]['polys']))
+                detected_vehicles_dict[saved_object_id]['polys'].popleft()
+                # continue
+                    # del detected_vehicles_dict[saved_object_id]
+            else:
+                # print('delete', saved_object_id)
                 del detected_vehicles_dict[saved_object_id]
     else:
          print('no results')
          return
-               
-               
+
+GRACE_FRAMES = 10
+POP_INTERVAL = 3
+def clear_expired_detected_objects2(result, detected_vehicles_dict, current_frame_number):
+    if not detected_vehicles_dict:
+        return
+
+    # IDs seen in this frame (empty set if nothing detected)
+    if result.boxes.id is not None:
+        current_ids = set(result.boxes.id.int().cpu().tolist())
+    else:
+        current_ids = set()
+
+    for object_id in list(detected_vehicles_dict.keys()):
+        if object_id in current_ids:
+            continue  # still being tracked, nothing to expire
+
+        obj = detected_vehicles_dict[object_id]
+        last_seen = int(obj['last_recorded_frame'])
+        frame_delta = current_frame_number - int(obj['last_recorded_frame'])
+
+        # Only start retracting the trail once the object has been missing
+        # for a short grace period (helps with brief tracker dropouts)
+        if frame_delta < GRACE_FRAMES:
+            continue
+
+        # if len(obj['polys']) > 0:
+        #     obj['polys'].popleft()  # retract trail one segment per frame
+
+        # First pop is measured from when the grace period ended
+        last_pop = obj.get('last_pop_frame', last_seen + GRACE_FRAMES - POP_INTERVAL)
+
+        if current_frame_number - last_pop >= POP_INTERVAL:
+            if len(obj['polys']) > 0:
+                obj['polys'].popleft()
+            obj['last_pop_frame'] = current_frame_number
+
+        if len(obj['polys']) == 0:
+            del detected_vehicles_dict[object_id]              
 
 # SHOULD I SPLIT THIS UP SO IT DOESN'T FIT ON EVERY FRAME?
 def quantize(frame):
@@ -324,12 +457,12 @@ while(True):
     if not ret or frame is not None:
         # print('cfn', current_frame_number)
         # bilateral filter blurs image while preserving edges
-        filtered_frame = cv2.bilateralFilter(frame, 14, 50, 50)
+        filtered_frame = cv2.bilateralFilter(frame, 15, 50, 50)
         
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.1,
+            conf=.01,
             persist=True,
             tracker="bytetrack.yaml",
             verbose=False
@@ -344,10 +477,11 @@ while(True):
         
         # detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
         create_detected_vehicle_dict(result_w_tracking, current_frame_number)
-        clear_expired_detected_objects(result_w_tracking, detected_vehicles_dict, current_frame_number)
+        clear_expired_detected_objects2(result_w_tracking, detected_vehicles_dict, current_frame_number)
         
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
         image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
+        labeled_img = draw_labels(image_with_trails, H, W)
 
         
         # print(object_ids_array_sorted_close_to_far)
@@ -357,7 +491,7 @@ while(True):
         # quantized_frame = quantize(image_with_trails)
 
         # Display the resulting frame
-        cv2.imshow('frame', image_with_trails)
+        cv2.imshow('frame', labeled_img)
        
         
 
