@@ -20,7 +20,7 @@ url_2 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_258/playlist.m3u8'
 url_3 = 'https://s7.nysdot.skyvdn.com/rtplive/R11_259/playlist.m3u8'
 # Open a sample video available in sample-videos
 # Henry Hudson Pkwy at W. 150 St
-# url_4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
+url_4 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_235/playlist.m3u8'
 
 # Henry Hudson Pkwy at W. 66 Street
 url_5 = 'https://s9.nysdot.skyvdn.com/rtplive/R11_242/playlist.m3u8'
@@ -247,6 +247,7 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
             polygons = None
             previous_frames = None
             continue_render = True
+            # Why is away popping on? 
             if direction_mode == "AWAY":  
                 polygons = current_object_polygons_array_n_to_o
                 previous_frames = prev_frames_newest_to_oldest
@@ -266,7 +267,7 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                 for j, polygon_points in enumerate(polygons):
                     # buffer so that old objects can still draw from the 30 frame cache?
                     # what if frames (poly save) are skipped but object is still tracked?
-                    if j <= trail_lenght_frames:
+                    if j <= len(previous_frames):
                         # grab frame that correstponds to when poly was recorded
                         # go only as far back as polygon points
                         # currently this starts at the first frame
@@ -276,10 +277,6 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                             start_index = (len(previous_frames) - len(polygons)) + j
                             # print('si', start_index)
                             frame_from_the_past = previous_frames[start_index]
-                        
-                        
-
-                        # masked_pxls_from_past = frame_from_the_past[j][y0:y1, x0:x1]  
 
                         # CLAUDE
                         poly32 = np.asarray(polygon_points, np.int32)
@@ -312,8 +309,6 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                         
                         cv2.copyTo(blended, mask, object)
                         
-                
-
     # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
         return img
     else:
@@ -491,7 +486,7 @@ while(True):
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.1,
+            conf=.07,
             persist=True,
             tracker="bytetrack.yaml",
             verbose=False
