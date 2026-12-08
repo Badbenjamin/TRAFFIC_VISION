@@ -7,6 +7,8 @@ import math
 from sklearn.cluster import KMeans
 from sklearn.utils import shuffle
 from collections import deque
+from collections import Counter
+from time import perf_counter
 
 model = YOLO("yolov8n-seg.pt") 
 
@@ -53,7 +55,7 @@ detected_vehicles_dict = {}
 
 # TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
 current_frame_number = 0
-trail_lenght_frames = 25
+trail_lenght_frames = 10
 # prev_frames_array[-1] newest frame
 # prev_frames_array[0] oldest frame 
 prev_frames_array = deque(maxlen=trail_lenght_frames)
@@ -162,7 +164,7 @@ def return_direction(current_object, frame_range, current_frame):
     current_object_id = current_object['id']
     current_object_xy_array = current_object['xy_coords']
     current_object_last_frame = current_object['last_recorded_frame']
-    close_threshold = 5
+    close_threshold = 4
     far_threshold = 1
     # print(current_object_last_frame)
     if len(current_object_xy_array) >= frame_range:
@@ -173,31 +175,32 @@ def return_direction(current_object, frame_range, current_frame):
         # print(last_frame_xy, prev_frame_xy)
         # print(current_object_id, last_frame_y, three_frames_ago_y)
         threshold_px = mapV(current_frame_y, 0, height, close_threshold, far_threshold)
-        print(current_object_id, threshold_px, current_frame_y, prev_frame_y)
+        # print(current_object_id, threshold_px, current_frame_y, prev_frame_y)
         y_delta = current_frame_y - prev_frame_y
         # pos is away neg is towards 
 
 
         if y_delta < 0 and abs(y_delta) > threshold_px:
-            return ("AWAY", current_object_id)
+            return "AWAY"
         elif y_delta > 0 and abs(y_delta) > threshold_px: 
-            return ("TOWARDS", current_object_id)
-        elif abs(y_delta) < threshold_px:
-            return ("NO_MOVEMENT", current_object_id)
+            return "TOWARDS"
+        elif abs(y_delta) <= threshold_px:
+            return "NO_MOVEMENT"
+        # does this make sense?
         elif (current_frame - current_object_last_frame) > 3:
             # should be able to tell the difference between a lost object and a stopped object
-            return ("LOST", current_object_id)
+            return "LOST"
         else:
-            return("OTHER", current_object_id)
+            return"OTHER"
     else: 
-        return ("Not Enough Info", current_object_id)
+        return "Not Enough Info"
 
 # label
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 DIRECTION_COLORS = {              # BGR
     "TOWARDS": (0, 0, 255),       # red
     "AWAY": (0, 200, 0),          # green
-    "NO_DIRECTION": (200, 200, 200),
+    "NO_MOVEMENT": (200, 200, 200),
 }
 
 # clauds lable drawer 
@@ -221,46 +224,61 @@ def draw_labels(img, H, W, font_scale=0.5, thickness=1):
     
 # might need to add bounding boxes to improve performance so as not to copy whole images for composite
 def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
-    img = frame.copy()
     
-
+    img = frame.copy()
+    if not object_ids_sorted_close_to_far_array or not detected_vehicles_dict or not prev_frames_array:
+        return img
+    
     if object_ids_sorted_close_to_far_array is not None and len(detected_vehicles_dict.keys()) > 0 and len(prev_frames_array) > 0:
         
         # loop through array of sorted object ids, starting with FURTHEST
         # draw furhtest objects first so closer ones can be layerd on top
+        prev_frames_oldest_to_newest = list(prev_frames_array)
         prev_frames_newest_to_oldest = list(prev_frames_array)[::-1]
         array_sorted_far_to_close = object_ids_sorted_close_to_far_array[::-1]
         for i, detected_object_id in enumerate(array_sorted_far_to_close):
             current_object = detected_vehicles_dict[detected_object_id]
-            # polys, oldest [-1], newest [0] should only be 30 long
-            current_object_polygons_array = list(current_object['polys'])
-            # reverse so that newest is drawn on first and older ones are put on top?
-            # direction = return_direction(current_object)[0]
-            # print(detected_object_id)
-            # print(direction_and_id)
-            # direction = current_object['direction']
+            direction_mode= current_object['direction_mode']
+            # print(detected_object_id, direction_mode)
+            current_object_polygons_array_n_to_o = list(current_object['polys'])[::-1]
+            current_object_polygons_array_o_to_n = list(current_object['polys'])
+            
             # print(detected_object_id, direction)
-            polygons = current_object_polygons_array[::-1]
-            # if direction == "AWAY":  
-            #     polygons = current_object_polygons_array
-            # elif direction == "TOWARDS":
-            #     polygons = current_object_polygons_array[::-1]
-            # elif direction == "NO_DIRECTION":
-            #     # how to handle this?
-            #     polygons = current_object_polygons_array
-            # else:
-            #     polygons = current_object_polygons_array
+            polygons = None
+            previous_frames = None
+            continue_render = True
+            if direction_mode == "AWAY":  
+                polygons = current_object_polygons_array_n_to_o
+                previous_frames = prev_frames_newest_to_oldest
+            elif direction_mode == "TOWARDS":
+                polygons = current_object_polygons_array_o_to_n
+                previous_frames = prev_frames_oldest_to_newest
+            else:
+                continue_render = False
+
             x = current_object['xy_coords'][-1][0]
             y = current_object['xy_coords'][-1][1]
-
+            # if previous_frames and (len(previous_frames) is not len(polygons)):
+            #     print(len(previous_frames), len(polygons))
+            # number_of_saved_polys = len(polygons)
             # will need to reverse something depending on VEHICLE DIRECTION ****
-            if len(prev_frames_newest_to_oldest) >= len(polygons):
+            if continue_render and (len(prev_frames_newest_to_oldest) >= len(polygons)):
                 for j, polygon_points in enumerate(polygons):
                     # buffer so that old objects can still draw from the 30 frame cache?
                     # what if frames (poly save) are skipped but object is still tracked?
                     if j <= trail_lenght_frames:
                         # grab frame that correstponds to when poly was recorded
-                        frame_from_the_past = prev_frames_newest_to_oldest[j]
+                        # go only as far back as polygon points
+                        # currently this starts at the first frame
+                        if direction_mode == "AWAY":
+                            frame_from_the_past = previous_frames[j]
+                        elif direction_mode == "TOWARDS":
+                            start_index = (len(previous_frames) - len(polygons)) + j
+                            # print('si', start_index)
+                            frame_from_the_past = previous_frames[start_index]
+                        
+                        
+
                         # masked_pxls_from_past = frame_from_the_past[j][y0:y1, x0:x1]  
 
                         # CLAUDE
@@ -281,7 +299,10 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                                            
 
                         # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
-                        visibility = max(0.0, 1.0 - j / trail_lenght_frames)
+                        if direction_mode == "AWAY":
+                            visibility = max(0.0, 1.0 - j / trail_lenght_frames)
+                        elif direction_mode == "TOWARDS":
+                            visibility = max(0.0, j / trail_lenght_frames)
 
 
                         # CLAUDE
@@ -290,14 +311,13 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
                         blended = cv2.addWeighted(old, visibility, object, 1.0 - visibility, 0)
                         
                         cv2.copyTo(blended, mask, object)
+                        
                 
 
     # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
         return img
     else:
         return img
-
-
 
 def create_detected_vehicle_dict(result, current_frame_number):
 
@@ -306,7 +326,8 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      'id' : None,
                      'first_recorded_frame' : None,
                      'last_recorded_frame' : None,
-                     'direction' : None,
+                     'direction' : [],
+                     'direction_mode' : None,
                      'polys' : deque(maxlen=trail_lenght_frames),
                      "xy_coords" : []
                 }
@@ -326,7 +347,7 @@ def create_detected_vehicle_dict(result, current_frame_number):
 
                 new_vehicle_dict['id'] = obj_id
                 new_vehicle_dict['last_recorded_frame'] = current_frame_number
-                new_vehicle_dict['polys'].append(polygon_points)
+                # new_vehicle_dict['polys'].append(polygon_points)
                 new_vehicle_dict['xy_coords'].append(xy_tuple)
 
 
@@ -334,13 +355,20 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      detected_vehicles_dict[obj_id] = new_vehicle_dict
                      detected_vehicles_dict[obj_id]['first_recorded_frame'] = current_frame_number
                 else:
-                     detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
+                    #  moved. only add polys once direction is dertermined
+                    #  detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
                      detected_vehicles_dict[obj_id]['xy_coords'].append(xy_tuple)
                      detected_vehicles_dict[obj_id]['last_recorded_frame'] = current_frame_number
                     #  how do i write direction? 
                      lookup_window = 3
                      if len(detected_vehicles_dict[obj_id]['xy_coords']) >= lookup_window:
-                         detected_vehicles_dict[obj_id]['direction'] = return_direction(detected_vehicles_dict[obj_id], lookup_window, current_frame_number)[0]
+                         detected_vehicles_dict[obj_id]['direction'].append(return_direction(detected_vehicles_dict[obj_id], lookup_window, current_frame_number))
+                     if len(detected_vehicles_dict[obj_id]['direction']) > 0:
+                         detected_vehicles_dict[obj_id]['direction_mode'] = Counter(detected_vehicles_dict[obj_id]['direction']).most_common(1)[0][0]
+                    # maybe a better idea to pop on and pop off polys once object is detected and later lost
+                     if detected_vehicles_dict[obj_id]['direction_mode']:
+                         detected_vehicles_dict[obj_id]['polys'].append(polygon_points)
+
     # print('first&last', obj_id, detected_vehicles_dict[obj_id]['first_recorded_frame'], detected_vehicles_dict[obj_id]['last_recorded_frame'])
 
 def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame_number):
@@ -357,7 +385,7 @@ def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame
             # current_frame_number = detected_vehicles_dict[saved_object_id]['last_recorded_frame']
             # print(current_frame_number)
             frame_delta = int(current_frame_number) - int(detected_vehicles_dict[saved_object_id]['last_recorded_frame'])
-            print('frame delt', saved_object_id, frame_delta)
+            # print('frame delt', saved_object_id, frame_delta)
             # delete object if it is not in current results AND last frame has not been updated for 30 frames or more
             if frame_delta >= trail_lenght_frames and (len(detected_vehicles_dict[saved_object_id]['polys']) > 0):
                 # print('deleted', saved_object_id, frame_delta)
@@ -378,6 +406,7 @@ def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame
 
 GRACE_FRAMES = 10
 POP_INTERVAL = 3
+# split into clear objects and pop remaining frames, which will occur before object is cleared.
 def clear_expired_detected_objects2(result, detected_vehicles_dict, current_frame_number):
     if not detected_vehicles_dict:
         return
@@ -458,16 +487,17 @@ while(True):
         # print('cfn', current_frame_number)
         # bilateral filter blurs image while preserving edges
         filtered_frame = cv2.bilateralFilter(frame, 15, 50, 50)
-        
+        detect_start = perf_counter()
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.01,
+            conf=.1,
             persist=True,
             tracker="bytetrack.yaml",
             verbose=False
         )[0]
-
+        detect_elapsed = perf_counter() - detect_start
+        # print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
         # cache previous (30) frames
         prev_frames_array.append(frame.copy())
         # print(detected_vehicles_dict.keys())
@@ -480,8 +510,11 @@ while(True):
         clear_expired_detected_objects2(result_w_tracking, detected_vehicles_dict, current_frame_number)
         
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
+        draw_start = perf_counter()
         image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
-        labeled_img = draw_labels(image_with_trails, H, W)
+        draw_elapsed = perf_counter() - draw_start
+        # print(f"draw cycle done in {draw_elapsed:0.3f}s.")
+        # labeled_img = draw_labels(image_with_trails, H, W)
 
         
         # print(object_ids_array_sorted_close_to_far)
@@ -491,7 +524,7 @@ while(True):
         # quantized_frame = quantize(image_with_trails)
 
         # Display the resulting frame
-        cv2.imshow('frame', labeled_img)
+        cv2.imshow('frame', image_with_trails)
        
         
 
