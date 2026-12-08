@@ -40,7 +40,7 @@ url_9 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_083/playlist.m3u8'
 # at north of croton 
 # url_10 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_098/playlist.m3u8'
 
-# 2 
+# 
 vcap = cv2.VideoCapture(url_2, cv2.CAP_FFMPEG)
 
 source_frame_rate = vcap.get(cv2.CAP_PROP_FPS)
