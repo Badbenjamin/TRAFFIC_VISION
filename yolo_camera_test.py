@@ -9,6 +9,7 @@ from sklearn.utils import shuffle
 from collections import deque
 from collections import Counter
 from time import perf_counter
+import pyo 
 
 model = YOLO("yolov8n-seg.pt") 
 
@@ -464,8 +465,29 @@ def quantize(frame):
     # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
+# SOUND
 
+# Creates a Server object with default arguments.
+s = pyo.Server()
 
+# Boots the server. This step initializes audio and midi streams.
+# Audio and midi configurations (if any) must be done before that call.
+s.boot()
+
+# Starts the server. This step activates the server processing loop.
+s.start()
+
+# pyo vars
+freq = pyo.SigTo(value=440, time=0.01)           # smoothed pitch control
+pan  = pyo.SigTo(value=0.5, time=0.01)
+amp  = pyo.Adsr(attack=0.005, decay=0.1, sustain=0.0, release=0.1, dur=0.25, mul=0.3)
+osc  = pyo.Sine(freq=freq, mul=amp)
+out  = pyo.Pan(osc, outs=2, pan=pan).out()
+
+def trigger_osc(current_frame_number):
+    if current_frame_number % 15 == 0:
+        amp.play()
+        
 # video loop 
 while(True):
     # log start time
@@ -510,7 +532,8 @@ while(True):
         draw_elapsed = perf_counter() - draw_start
         # print(f"draw cycle done in {draw_elapsed:0.3f}s.")
         # labeled_img = draw_labels(image_with_trails, H, W)
-
+        # SOUND
+        trigger_osc(current_frame_number)
         
         # print(object_ids_array_sorted_close_to_far)
         # print(len(detected_vehicles_dict.keys()))
@@ -530,6 +553,8 @@ while(True):
         current_frame_number += 1
         # Press q to close the video windows before it ends if you want
         if cv2.waitKey(delay_ms) & 0xFF == ord('q'):
+            s.stop()
+            s.shutdown()
             break
     else:
         print("Frame is None")
