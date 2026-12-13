@@ -56,7 +56,7 @@ detected_vehicles_dict = {}
 
 # TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
 current_frame_number = 0
-trail_lenght_frames = 10
+trail_lenght_frames = 15
 # prev_frames_array[-1] newest frame
 # prev_frames_array[0] oldest frame 
 prev_frames_array = deque(maxlen=trail_lenght_frames)
@@ -325,7 +325,8 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      'direction' : [],
                      'direction_mode' : None,
                      'polys' : deque(maxlen=trail_lenght_frames),
-                     "xy_coords" : []
+                     "xy_coords" : [],
+                     "osc_trig" : False
                 }
             
             object_ids = result.boxes.id.int().cpu().tolist()
@@ -468,7 +469,7 @@ def quantize(frame):
 # SOUND
 
 # Creates a Server object with default arguments.
-s = pyo.Server()
+s = pyo.Server(duplex=0, buffersize=1024) 
 
 # Boots the server. This step initializes audio and midi streams.
 # Audio and midi configurations (if any) must be done before that call.
@@ -477,17 +478,84 @@ s.boot()
 # Starts the server. This step activates the server processing loop.
 s.start()
 
-# pyo vars
-freq = pyo.SigTo(value=440, time=0.01)           # smoothed pitch control
-pan  = pyo.SigTo(value=0.5, time=0.01)
-amp  = pyo.Adsr(attack=0.005, decay=0.1, sustain=0.0, release=0.1, dur=0.25, mul=0.3)
-osc  = pyo.Sine(freq=freq, mul=amp)
-out  = pyo.Pan(osc, outs=2, pan=pan).out()
+# can i acomplish this without creating a new array, just using detected_vehicles_dict?
+# eventually, this array should contain info that modulates the sound of the osc
+# def create_current_vehicle_array(detected_vehicles_dict, current_frame_number):
+#     # detected_vehicles_list = list(detected_vehicles_dict.values())
+#     currently_tracked_vehicles = []
+#     for vehicle_id in detected_vehicles_dict:
+#         current_vehicle = detected_vehicles_dict[vehicle_id]
+#         current_vehicle_last_recorded_frame = current_vehicle['last_recorded_frame']
+#         if (vehicle_id not in currently_tracked_vehicles) and (current_vehicle_last_recorded_frame == current_frame_number):
+#             currently_tracked_vehicles.append((vehicle_id, 'not_playing'))
+#         elif (vehicle_id in currently_tracked_vehicles) and (current_vehicle_last_recorded_frame == current_frame_number):
+#             currently_tracked_vehicles.remove(vehicle_id)
+#     return currently_tracked_vehicles
 
-def trigger_osc(current_frame_number):
-    if current_frame_number % 15 == 0:
-        amp.play()
-        
+C_MAJOR_HZ = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25]
+#              C4      D4      E4      F4      G4      A4      B4      C5
+
+C_PENTATONIC_HZ = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50]
+#   C4      D4      E4      G4     A4     C5
+last_note_index = 0
+# current_note = len(c)
+
+active_oscillators = {}
+
+def start_osc(object_id, current_note_hz):
+    if object_id not in active_oscillators:
+
+        freq = current_note_hz 
+        print(object_id, freq)
+        adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=0.3)
+        osc = pyo.Sine(freq=freq, mul=adsr).out()
+        adsr.play()
+        active_oscillators[object_id] =(osc, adsr, freq)
+       
+        # print(f"Started osc {object_id}")
+
+def stop_osc(object_id):
+    if object_id in active_oscillators:
+        osc, adsr, freq = active_oscillators[object_id]
+        # stop after sound trails out?
+        adsr.stop()
+        del active_oscillators[object_id]
+        # print(f"stopped osc {object_id}")
+
+def start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number):
+    global last_note_index
+    # current_note_index = (len(C_MAJOR_HZ) + 1) % (last_note_index + 1)
+    # print('cni',current_note_index)
+    # current_note_hz = C_MAJOR_HZ[current_note_index - 1]
+    current_vehicle_array = list(detected_vehicles_dict.keys())
+    if len(current_vehicle_array) > 0:
+        for i, vehicle_id in enumerate(current_vehicle_array):
+            # print('vid',vehicle_id)
+            current_vehicle = detected_vehicles_dict[vehicle_id]
+            last_recorded_frame = current_vehicle['last_recorded_frame']
+            osc_trig = current_vehicle['osc_trig']
+            # needs to only add one osc, hence osc trig flip
+            if last_recorded_frame == current_frame_number and not osc_trig:
+                # need to change note later
+                current_note_hz = C_PENTATONIC_HZ[last_note_index % len(C_PENTATONIC_HZ)]
+                start_osc(vehicle_id, current_note_hz)
+                detected_vehicles_dict[vehicle_id]['osc_trig'] = True
+                last_note_index += 1
+            elif (current_frame_number > last_recorded_frame and osc_trig):
+                # 
+                stop_osc(vehicle_id)
+                detected_vehicles_dict[vehicle_id]['osc_trig'] = False
+
+
+            
+
+
+
+
+
+
+               
+
 # video loop 
 while(True):
     # log start time
@@ -508,7 +576,7 @@ while(True):
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.07,
+            conf=.1,
             persist=True,
             tracker="bytetrack.yaml",
             verbose=False
@@ -533,7 +601,13 @@ while(True):
         # print(f"draw cycle done in {draw_elapsed:0.3f}s.")
         # labeled_img = draw_labels(image_with_trails, H, W)
         # SOUND
-        trigger_osc(current_frame_number)
+        # trigger_osc(current_frame_number, detected_vehicles_dict)
+
+        # current_vehicle_array = create_current_vehicle_array(detected_vehicles_dict, current_frame_number)
+        # print(active_oscillators)
+        start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number)
+
+        # print(current_vehicle_array)
         
         # print(object_ids_array_sorted_close_to_far)
         # print(len(detected_vehicles_dict.keys()))
