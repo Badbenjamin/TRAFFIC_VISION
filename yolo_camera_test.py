@@ -546,16 +546,17 @@ step = 1
 # Split up lead and bass oscs so they can be filtered separately?
 # filter speed and depth affected by len(detected vehicles)?
 active_oscillators = {}
-max_lead_mul = 0.05
+max_lead_mul = 0.08
 def start_lead_osc(object_id, current_note_hz):
     if object_id not in active_oscillators:
 
         freq = current_note_hz 
         # print(object_id, freq)
         adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=max_lead_mul)
-        osc = pyo.Sine(freq=freq, mul=adsr).out()
+        osc = pyo.Sine(freq=freq, mul=adsr)
+        pan = pyo.Pan(osc, outs=2, pan=0.5, spread=0.5).out()
         adsr.play()
-        active_oscillators[object_id] =(osc, adsr, freq)
+        active_oscillators[object_id] =(osc, adsr, freq, pan)
 max_bass_mul = .03
 def start_bass_osc(object_id, current_note_hz):
     if object_id not in active_oscillators:
@@ -563,18 +564,19 @@ def start_bass_osc(object_id, current_note_hz):
         freq = current_note_hz 
         # print(object_id, freq)
         adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=max_bass_mul)
-        osc = pyo.SineLoop(freq=current_note_hz, feedback=0.3, mul=adsr).out()
+        osc = pyo.SineLoop(freq=current_note_hz, feedback=0.3, mul=adsr)
+        pan = pyo.Pan(osc, outs=2, pan=0.5, spread=0.5).out()
         # osc = pyo.SuperSaw(freq=freq, detune=0.0, bal=0.7,  mul=adsr).out()
         # osc = pyo.FM(carrier=freq, ratio=0.5, index=3).out()
         adsr.play()
-        active_oscillators[object_id] =(osc, adsr, freq)
+        active_oscillators[object_id] =(osc, adsr, freq, pan)
        
         # print(f"Started osc {object_id}")
 
 # how do i let the tone trail off without abrupt cutoff?
 def stop_osc(object_id):
     if object_id in active_oscillators:
-        osc, adsr, freq = active_oscillators[object_id]
+        osc, adsr, freq, pan = active_oscillators[object_id]
         # stop after sound trails out?
         adsr.stop()
         del active_oscillators[object_id]
@@ -626,6 +628,41 @@ def start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number
                 stop_osc(vehicle_id)
                 detected_vehicles_dict[vehicle_id]['osc_trig'] = False
 
+def modify_active_oscs(detected_vehicles_dict):
+    # pan, towards/away volume shift
+    for vehicle_id in detected_vehicles_dict:
+        current_vehicle = detected_vehicles_dict[vehicle_id]
+        current_x = current_vehicle['xy_coords'][-1][0]
+        current_y = current_vehicle['xy_coords'][-1][1]
+        middle = width / 2
+        left = 0
+        right = width
+        if vehicle_id in active_oscillators.keys():
+            current_osc_group = active_oscillators[vehicle_id]
+            current_osc = active_oscillators[vehicle_id][0]
+            current_pan = active_oscillators[vehicle_id][3]
+            current_adsr = active_oscillators[vehicle_id][1]
+            print(current_osc)
+            # print(current_adsr)
+            # left pan
+            if current_x <= middle:
+                pan_val = mapV(current_x, left, middle, 0 , .5)
+                active_oscillators[vehicle_id][3].value = pan_val
+            # right pan
+            elif current_x > middle:
+                pan_val = mapV(current_x, middle, right, .5 , 1)
+                active_oscillators[vehicle_id][3].value = pan_val
+            # print(vehicle_id, active_oscillators[vehicle_id][3].value)
+            # VOLUME
+            if isinstance(current_osc, pyo.SineLoop): # bass
+                print('b',current_adsr.mul)
+                new_mul = mapV(current_y,0, height, 0.0, max_bass_mul)
+                active_oscillators[vehicle_id][1].mul = new_mul
+            elif isinstance(current_osc, pyo.Sine): # lead
+                print('l',current_adsr.mul)
+                new_mul = mapV(current_y,0, height, 0.0, max_lead_mul)
+                active_oscillators[vehicle_id][1].mul = new_mul
+                print('l2',current_adsr.mul)
 pad_chord_array = []
 
 def build_additive_note_group(fundamental):
@@ -633,7 +670,7 @@ def build_additive_note_group(fundamental):
     # how to take changing proportions and turn them into active modulation on oscs?
     # could make oscs in a loop
     pad_osc_array = []
-    fund_vol = .04
+    fund_vol = .01
 
 
     # fundamental
@@ -800,6 +837,7 @@ while(True):
         
         # fade out instead of cutoff would be nice
         start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number)
+        modify_active_oscs(detected_vehicles_dict)
         # print(pad_chord_array)
         # print(current_vehicle_array)
         
