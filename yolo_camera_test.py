@@ -42,7 +42,7 @@ url_9 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_083/playlist.m3u8'
 # url_10 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_098/playlist.m3u8'
 
 # 
-vcap = cv2.VideoCapture(url_2, cv2.CAP_FFMPEG)
+vcap = cv2.VideoCapture(url_3, cv2.CAP_FFMPEG)
 
 source_frame_rate = vcap.get(cv2.CAP_PROP_FPS)
 width = int(vcap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -466,6 +466,38 @@ def quantize(frame):
     # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
+def quantize2(frame):
+    n_colors = 8
+    img = frame.copy() 
+    img_RBG = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    # normalize pixels from 0-1
+    img_RBG_np = np.array(img_RBG, dtype=np.float64) / 255
+
+    # Load Image and transform to a 2D numpy array.
+    h, w, c = original_shape = tuple(img_RBG_np.shape)
+    assert c == 3
+    image_array = np.reshape(img_RBG_np, (h * w, c))
+
+    image_array_sample = shuffle(image_array, random_state=0, n_samples=1_000)
+    kmeans = KMeans(n_clusters=n_colors, random_state=0).fit(image_array_sample)
+
+    # print('cluster centers', kmeans.cluster_centers_)
+
+    # t0 = time()
+    labels = kmeans.predict(image_array)
+    # print('labels', labels)
+    
+
+    counts = np.bincount(labels, minlength=n_colors)
+    # print(counts)
+    proportions = sorted([float(round(((count / (h*w)) * 100), 2)) for count in counts], reverse=True)
+    print('proportions', proportions)
+    # def recreate_image(codebook, labels, h, w):
+    #     """Recreate the (compressed) image from the code book & labels"""
+    #     return codebook[labels].reshape(h, w, -1)
+    # # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
+    # return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+
 # SOUND
 
 # Creates a Server object with default arguments.
@@ -494,19 +526,25 @@ s.start()
 
 C_MAJOR_HZ = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25]
 #              C4      D4      E4      F4      G4      A4      B4      C5
-
-C_PENTATONIC_HZ = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50]
+C3_PENTATONIC_HZ = [130.81, 146.83, 164.81, 196.00, 220.00, 261.63]
+C2_PENTATONIC_HZ = [65.41, 73.42, 82.41, 98.00, 110.00, 130.81]
+#                    C2     D2     E2     G2     A2      C3
+C_PENTATONIC_HZ_LEAD = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50]
 #   C4      D4      E4      G4     A4     C5
-last_note_index = 0
+lead_note_index = 0
+bass_note_index = 0
+step = 1
 # current_note = len(c)
 
+# Split up lead and bass oscs so they can be filtered separately?
+# filter speed and depth affected by len(detected vehicles)?
 active_oscillators = {}
 
 def start_osc(object_id, current_note_hz):
     if object_id not in active_oscillators:
 
         freq = current_note_hz 
-        print(object_id, freq)
+        # print(object_id, freq)
         adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=0.3)
         osc = pyo.Sine(freq=freq, mul=adsr).out()
         adsr.play()
@@ -514,6 +552,7 @@ def start_osc(object_id, current_note_hz):
        
         # print(f"Started osc {object_id}")
 
+# how do i let the tone trail off without abrupt cutoff?
 def stop_osc(object_id):
     if object_id in active_oscillators:
         osc, adsr, freq = active_oscillators[object_id]
@@ -522,8 +561,18 @@ def stop_osc(object_id):
         del active_oscillators[object_id]
         # print(f"stopped osc {object_id}")
 
+def pingpong_index(k, n):
+    # period is one full trip up and back on scale array
+    period = 2 * (n - 1)
+    # this wraps i back to 0 after it excedes the lenght of the period
+    i = k % period
+    # if i is less than len(n) return i going up
+    # if i is greater than len(n) return the mirrored value 
+    return i if i < n else period - i
+
 def start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number):
-    global last_note_index
+    global lead_note_index
+    global bass_note_index
     # current_note_index = (len(C_MAJOR_HZ) + 1) % (last_note_index + 1)
     # print('cni',current_note_index)
     # current_note_hz = C_MAJOR_HZ[current_note_index - 1]
@@ -534,23 +583,123 @@ def start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number
             current_vehicle = detected_vehicles_dict[vehicle_id]
             last_recorded_frame = current_vehicle['last_recorded_frame']
             osc_trig = current_vehicle['osc_trig']
+            direction_mode = current_vehicle['direction_mode']
+            # print(vehicle_id, direction_mode)
             # needs to only add one osc, hence osc trig flip
+            # how do i update volume so that it increases on TOWARDS and decreases for AWAY?
+
             if last_recorded_frame == current_frame_number and not osc_trig:
-                # need to change note later
-                current_note_hz = C_PENTATONIC_HZ[last_note_index % len(C_PENTATONIC_HZ)]
-                start_osc(vehicle_id, current_note_hz)
-                detected_vehicles_dict[vehicle_id]['osc_trig'] = True
-                last_note_index += 1
+                if direction_mode == 'AWAY':
+                    current_note_index = pingpong_index(lead_note_index, len(C_PENTATONIC_HZ_LEAD))
+                    current_note_hz = C_PENTATONIC_HZ_LEAD[current_note_index]
+                    start_osc(vehicle_id, current_note_hz)
+                    detected_vehicles_dict[vehicle_id]['osc_trig'] = True
+                    lead_note_index  += 1
+                elif direction_mode == 'TOWARDS':
+                    current_note_index = pingpong_index(bass_note_index * step, len(C2_PENTATONIC_HZ))
+                    current_note_hz = C2_PENTATONIC_HZ[current_note_index]
+                    start_osc(vehicle_id, current_note_hz)
+                    detected_vehicles_dict[vehicle_id]['osc_trig'] = True
+                    bass_note_index  += 1
+
             elif (current_frame_number > last_recorded_frame and osc_trig):
-                # 
+                # fade out before stop?
                 stop_osc(vehicle_id)
                 detected_vehicles_dict[vehicle_id]['osc_trig'] = False
 
+pad_chord_array = []
 
-            
+def build_additive_note_group(fundamental):
+    # lets say fund is c3 (130.81hz)
+    # how to take changing proportions and turn them into active modulation on oscs?
+    # could make oscs in a loop
+    pad_osc_array = []
+    fund_vol = .08
 
 
+    # fundamental
+    fund_adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=fund_vol)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    # lfo filter should go 20hz above and 20 below?
+    fund_lfo = pyo.LFO(freq=2, sharp=0.5, type=3, mul=100, add=fundamental)
+    fundamental_osc = pyo.SuperSaw(freq=fundamental, mul=fund_adsr)
+    fund_filt = pyo.Biquad(fundamental_osc, freq=fund_lfo, q=4, type=0).out() 
+    fund_osc_tup = (fund_adsr, fundamental_osc, fund_lfo, fund_filt)
+    pad_osc_array.append(fund_osc_tup)
 
+
+    two_adsr  = pyo.Adsr(attack=0.3, decay=0.3, sustain=0.5, release=0.2, dur=0.0, mul=fund_vol/2)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    two_lfo = pyo.LFO(freq=3, sharp=0.5, type=3, mul=100, add=fundamental * 2)
+    two_osc = pyo.SuperSaw(freq=fundamental * 2, mul=two_adsr)
+    two_filt = pyo.Biquad(two_osc, freq=two_lfo, q=4, type=0).out()
+    two_osc_tup = (two_adsr, two_osc, two_lfo, two_filt)
+    pad_osc_array.append(two_osc_tup)
+
+    three_adsr  = pyo.Adsr(attack=0.3, decay=0.3, sustain=0.5, release=0.2, dur=0.0, mul=fund_vol/3)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    three_lfo = pyo.LFO(freq=4, sharp=0.5, type=3, mul=100, add=fundamental * 3)
+    three_osc = pyo.SuperSaw(freq=fundamental * 3, mul=three_adsr)
+    three_filt = pyo.Biquad(three_osc, freq=three_lfo, q=4, type=0).out()
+    three_osc_tup = (three_adsr, three_osc, three_lfo, three_filt)
+    pad_osc_array.append(three_osc_tup)
+
+    four_adsr = pyo.Adsr(attack=0.4, decay=0.3, sustain=0.5, release=0.3, dur=0.0, mul=fund_vol/4)
+    four_lfo = pyo.LFO(freq=2.5, sharp=0.5, type=3, mul=100, add=fundamental * 4)
+    four_osc = pyo.SuperSaw(freq=fundamental * 4, mul=four_adsr)
+    four_filt = pyo.Biquad(four_osc, freq=four_lfo, q=4, type=0).out()
+    four_osc_tup = (four_adsr, four_osc, four_lfo, four_filt)
+    pad_osc_array.append(four_osc_tup)
+
+    five_adsr = pyo.Adsr(attack=0.5, decay=0.3, sustain=0.5, release=0.3, dur=0.0, mul=fund_vol/5)
+    five_lfo = pyo.LFO(freq=3.5, sharp=0.5, type=3, mul=100, add=fundamental * 5)
+    five_osc = pyo.SuperSaw(freq=fundamental * 5, mul=five_adsr)
+    five_filt = pyo.Biquad(five_osc, freq=five_lfo, q=4, type=0).out()
+    five_osc_tup = (five_adsr, five_osc, five_lfo, five_filt)
+    pad_osc_array.append(five_osc_tup)
+
+    six_adsr = pyo.Adsr(attack=0.6, decay=0.3, sustain=0.5, release=0.4, dur=0.0, mul=fund_vol/6)
+    six_lfo = pyo.LFO(freq=1.8, sharp=0.5, type=3, mul=100, add=fundamental * 6)
+    six_osc = pyo.SuperSaw(freq=fundamental * 6, mul=six_adsr)
+    six_filt = pyo.Biquad(six_osc, freq=six_lfo, q=4, type=0).out()
+    six_osc_tup = (six_adsr, six_osc, six_lfo, six_filt)
+    pad_osc_array.append(six_osc_tup)
+
+    seven_adsr = pyo.Adsr(attack=0.7, decay=0.3, sustain=0.5, release=0.4, dur=0.0, mul=fund_vol/7)
+    seven_lfo = pyo.LFO(freq=2.2, sharp=0.5, type=3, mul=100, add=fundamental * 7)
+    seven_osc = pyo.SuperSaw(freq=fundamental * 7, mul=seven_adsr)
+    seven_filt = pyo.Biquad(seven_osc, freq=seven_lfo, q=4, type=0).out()
+    seven_osc_tup = (seven_adsr, seven_osc, seven_lfo, seven_filt)
+    pad_osc_array.append(seven_osc_tup)
+
+    eight_adsr = pyo.Adsr(attack=0.8, decay=0.3, sustain=0.5, release=0.5, dur=0.0, mul=fund_vol/8)
+    eight_lfo = pyo.LFO(freq=2.8, sharp=0.5, type=3, mul=100, add=fundamental * 8)
+    eight_osc = pyo.SuperSaw(freq=fundamental * 8, mul=eight_adsr)
+    eight_filt = pyo.Biquad(eight_osc, freq=eight_lfo, q=4, type=0).out()
+    eight_osc_tup = (eight_adsr, eight_osc, eight_lfo, eight_filt)
+    pad_osc_array.append(eight_osc_tup)
+
+    pad_chord_array.append(pad_osc_array)
+    
+
+# first note of chord
+build_additive_note_group(float(130.81))
+build_additive_note_group(float(164.81))
+build_additive_note_group(float(220.00))
+
+def play_pad_chord_array(pad_chord_array):
+    print('playing')
+    for osc_note_array in pad_chord_array:
+        for adsr, osc, lfo, filt in osc_note_array:
+            adsr.play()
+
+def stop_pad_chord_array(pad_chord_array):
+    for osc_note_array in pad_chord_array:
+        for adsr, osc, lfo, filt  in osc_note_array:
+            adsr.stop()
+
+
+play_pad_chord_array(pad_chord_array)
 
 
 
@@ -581,7 +730,7 @@ while(True):
             tracker="bytetrack.yaml",
             verbose=False
         )[0]
-        detect_elapsed = perf_counter() - detect_start
+        # detect_elapsed = perf_counter() - detect_start
         # print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
         # cache previous (30) frames
         prev_frames_array.append(frame.copy())
@@ -605,16 +754,19 @@ while(True):
 
         # current_vehicle_array = create_current_vehicle_array(detected_vehicles_dict, current_frame_number)
         # print(active_oscillators)
-        start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number)
 
+        start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number)
+        # print(pad_chord_array)
         # print(current_vehicle_array)
         
         # print(object_ids_array_sorted_close_to_far)
         # print(len(detected_vehicles_dict.keys()))
         # print([(detected_vehicle_id, detected_vehicles_dict[detected_vehicle_id]['last_recorded_frame']) for detected_vehicle_id in detected_vehicles_dict])
         # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['last_recorded_frame']) for vehicle_id in list(detected_vehicles_dict)]
-        # quantized_frame = quantize(image_with_trails)
-
+        # quantize_start =  perf_counter()
+        # quantized_frame = quantize2(image_with_trails)
+        # quantize_elapsed = perf_counter() - quantize_start 
+        # print(f"quntize cycle done in {quantize_elapsed:0.3f}s.")
         # Display the resulting frame
         cv2.imshow('frame', image_with_trails)
        
@@ -627,6 +779,7 @@ while(True):
         current_frame_number += 1
         # Press q to close the video windows before it ends if you want
         if cv2.waitKey(delay_ms) & 0xFF == ord('q'):
+            stop_pad_chord_array(pad_chord_array)
             s.stop()
             s.shutdown()
             break
