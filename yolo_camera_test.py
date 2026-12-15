@@ -167,8 +167,8 @@ def return_direction(current_object, frame_range, current_frame):
     current_object_id = current_object['id']
     current_object_xy_array = current_object['xy_coords']
     current_object_last_frame = current_object['last_recorded_frame']
-    close_threshold = 5
-    far_threshold = 1
+    close_threshold = 4
+    far_threshold = 2
     # print(current_object_last_frame)
     if len(current_object_xy_array) >= frame_range:
         current_frame_y = current_object_xy_array[-1][1]
@@ -224,9 +224,9 @@ def draw_labels(img, H, W, font_scale=0.5, thickness=1):
         cv2.putText(img, text, (tx, ty), FONT, font_scale,
                     DIRECTION_COLORS.get(direction, (255, 255, 255)), thickness, cv2.LINE_AA)
     return img
-    
-# might need to add bounding boxes to improve performance so as not to copy whole images for composite
-def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
+
+# dt1
+def draw_trails1(frame, H, W, object_ids_sorted_close_to_far_array):
     
     img = frame.copy()
     if not object_ids_sorted_close_to_far_array or not detected_vehicles_dict or not prev_frames_array:
@@ -316,6 +316,119 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
         return img
     else:
         return img
+    
+# might need to add bounding boxes to improve performance so as not to copy whole images for composite
+def draw_trails2(frame, H, W, object_ids_sorted_close_to_far_array):
+    
+    img = frame.copy()
+    if not object_ids_sorted_close_to_far_array or not detected_vehicles_dict or not prev_frames_array:
+        return img
+    
+    if object_ids_sorted_close_to_far_array is not None and len(detected_vehicles_dict.keys()) > 0 and len(prev_frames_array) > 0:
+        
+        # loop through array of sorted object ids, starting with FURTHEST
+        # draw furhtest objects first so closer ones can be layerd on top
+        # prev_frames_oldest_to_newest = list(prev_frames_array)
+        prev_frames_newest_to_oldest = list(prev_frames_array)[::-1]
+        ids_sorted_far_to_close = object_ids_sorted_close_to_far_array[::-1]
+        for i, detected_object_id in enumerate(ids_sorted_far_to_close):
+            current_object = detected_vehicles_dict[detected_object_id]
+            if current_object is None:
+                continue
+            direction_mode= current_object['direction_mode']
+
+            if direction_mode not in ("AWAY", "TOWARDS"):
+                current_object['visible_trail'] = 0                           # restart the reveal
+                continue
+            # print(detected_object_id, direction_mode)
+            current_object_polygons_array_n_to_o = list(current_object['polys'])[::-1]
+            # current_object_polygons_array_o_to_n = list(current_object['polys'])
+
+            # reveal one more segment per frame, capped by what exists
+            current_object['visible_trail'] = min(current_object.get('visible_trail', 0) + 1, len(current_object_polygons_array_n_to_o), trail_lenght_frames)
+
+            # is this a number? 
+            trail = current_object['visible_trail']
+            print('trail', trail)
+            # print(detected_object_id, direction)
+
+            # age 0 = newest; poly k pairs with frame k from the newest end
+            # how does this work? age is i and poly, past 
+            pairs = [(age, poly, past_frame)
+                    for age, (poly, past_frame) in enumerate(zip(current_object_polygons_array_n_to_o[:trail], prev_frames_newest_to_oldest))]
+            print('what are pairs?', pairs)
+
+            if direction_mode == "TOWARDS":
+                pairs.reverse()                                  # oldest drawn first, newest on top
+            # polygons = None
+            # previous_frames = None
+            # continue_render = True
+            # Why is away popping on? 
+            # if direction_mode == "AWAY":  
+            #     polygons = current_object_polygons_array_n_to_o
+            #     previous_frames = prev_frames_newest_to_oldest
+            # elif direction_mode == "TOWARDS":
+            #     polygons = current_object_polygons_array_o_to_n
+            #     previous_frames = prev_frames_oldest_to_newest
+            # else:
+            #     continue_render = False
+
+            # x = current_object['xy_coords'][-1][0]
+            # y = current_object['xy_coords'][-1][1]
+            # if previous_frames and (len(previous_frames) is not len(polygons)):
+            #     print(len(previous_frames), len(polygons))
+            # number_of_saved_polys = len(polygons)
+            # will need to reverse something depending on VEHICLE DIRECTION ****
+            # if continue_render and (len(prev_frames_newest_to_oldest) >= len(polygons)):
+            for age, polygon_points, past_frame in pairs:
+                # buffer so that old objects can still draw from the 30 frame cache?
+                # what if frames (poly save) are skipped but object is still tracked?
+                # if j <= len(previous_frames):
+                    # grab frame that correstponds to when poly was recorded
+                    # go only as far back as polygon points
+                    # currently this starts at the first frame
+                    # if direction_mode == "AWAY":
+                    #     frame_from_the_past = previous_frames[j]
+                    # elif direction_mode == "TOWARDS":
+                    #     start_index = (len(previous_frames) - len(polygons)) + j
+                    #     # print('si', start_index)
+                    #     frame_from_the_past = previous_frames[start_index]
+
+                    # CLAUDE
+                poly32 = np.asarray(polygon_points, np.int32)
+                # return smallest rect containing the object in x,y, width, height format (top left corner plus w & h)
+                x, y, w, h = cv2.boundingRect(poly32)
+                x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                # init masks
+                # obj1_bg0_mask = np.zeros((H,W), np.uint8) # old code
+                # obj1_bg0_mask = np.zeros((y1 - y0, x1 - x0), np.uint8) # OLD CODE
+                mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+                
+                # assign 1s to object, 0s to bg
+                # cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1) # OLD CODE
+                cv2.fillPoly(mask, [poly32 - (x0, y0)], 255) #
+                                    
+
+                # IS THIS RIGHT?
+                # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
+                if direction_mode == "AWAY":
+                    visibility = max(0.0, 1.0 - age / trail_lenght_frames)
+                elif direction_mode == "TOWARDS":
+                    visibility = max(0.0, age / trail_lenght_frames)
+
+
+                # CLAUDE
+                object = img[y0:y1, x0:x1]                             # view, not a copy
+                old = past_frame[y0:y1, x0:x1]
+                blended = cv2.addWeighted(old, visibility, object, 1.0 - visibility, 0)
+                
+                cv2.copyTo(blended, mask, object)
+                        
+    # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
+        return img
+    
 
 def create_detected_vehicle_dict(result, current_frame_number):
 
@@ -477,7 +590,7 @@ def quantize2(frame):
     img_RBG_np = np.array(img_RBG, dtype=np.float64) / 255
 
     # Load Image and transform to a 2D numpy array.
-    h, w, c = original_shape = tuple(img_RBG_np.shape)
+    h, w, c = tuple(img_RBG_np.shape)
     assert c == 3
     image_array = np.reshape(img_RBG_np, (h * w, c))
 
@@ -501,16 +614,27 @@ def quantize2(frame):
     # # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     # return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
+def quantize3(frame, n_colors=8, size=(64, 36)):
+    small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)   # ~2,300 pixels
+    pixels = small.reshape(-1, 3).astype(np.float32) / 255          # BGR is fine, we only need clusters
+
+    kmeans = KMeans(n_clusters=n_colors, n_init=1, random_state=0).fit(pixels)
+    counts = np.bincount(kmeans.labels_, minlength=n_colors)
+
+    proportions = np.sort(counts / counts.sum() * 100)[::-1]
+    return np.round(proportions, 2).tolist()
+
 # SOUND
 
 # Creates a Server object with default arguments.
 s = pyo.Server(duplex=0, buffersize=1024) 
 
-pyo.pa_list_devices()
-s.setOutputDevice(1)
+# pyo.pa_list_devices()
+# s.setOutputDevice(1)
 # Boots the server. This step initializes audio and midi streams.
 # Audio and midi configurations (if any) must be done before that call.
 s.boot()
+# print(s)
 
 # Starts the server. This step activates the server processing loop.
 s.start()
@@ -546,7 +670,7 @@ step = 1
 # Split up lead and bass oscs so they can be filtered separately?
 # filter speed and depth affected by len(detected vehicles)?
 active_oscillators = {}
-max_lead_mul = 0.08
+max_lead_mul = 0.16
 def start_lead_osc(object_id, current_note_hz):
     if object_id not in active_oscillators:
 
@@ -557,7 +681,7 @@ def start_lead_osc(object_id, current_note_hz):
         pan = pyo.Pan(osc, outs=2, pan=0.5, spread=0.5).out()
         adsr.play()
         active_oscillators[object_id] =(osc, adsr, freq, pan)
-max_bass_mul = .03
+max_bass_mul = .06
 def start_bass_osc(object_id, current_note_hz):
     if object_id not in active_oscillators:
 
@@ -642,7 +766,7 @@ def modify_active_oscs(detected_vehicles_dict):
             current_osc = active_oscillators[vehicle_id][0]
             current_pan = active_oscillators[vehicle_id][3]
             current_adsr = active_oscillators[vehicle_id][1]
-            print(current_osc)
+            # print(current_osc)
             # print(current_adsr)
             # left pan
             if current_x <= middle:
@@ -655,14 +779,14 @@ def modify_active_oscs(detected_vehicles_dict):
             # print(vehicle_id, active_oscillators[vehicle_id][3].value)
             # VOLUME
             if isinstance(current_osc, pyo.SineLoop): # bass
-                print('b',current_adsr.mul)
+                # print('b',current_adsr.mul)
                 new_mul = mapV(current_y,0, height, 0.0, max_bass_mul)
                 active_oscillators[vehicle_id][1].mul = new_mul
             elif isinstance(current_osc, pyo.Sine): # lead
-                print('l',current_adsr.mul)
+                # print('l',current_adsr.mul)
                 new_mul = mapV(current_y,0, height, 0.0, max_lead_mul)
                 active_oscillators[vehicle_id][1].mul = new_mul
-                print('l2',current_adsr.mul)
+                # print('l2',current_adsr.mul)
 pad_chord_array = []
 
 def build_additive_note_group(fundamental):
@@ -670,7 +794,7 @@ def build_additive_note_group(fundamental):
     # how to take changing proportions and turn them into active modulation on oscs?
     # could make oscs in a loop
     pad_osc_array = []
-    fund_vol = .01
+    fund_vol = .04
 
 
     # fundamental
@@ -749,8 +873,8 @@ def play_pad_chord_array(pad_chord_array):
         for adsr, osc, lfo, filt in osc_note_array:
             adsr.play()
 
-max_chord_mul = .01
-def modify_oscs(px_proportions):
+max_chord_mul = .04
+def modify_pad_oscs(px_proportions):
     # print(px_proportions)
     # loop through osc groups (notes) in pad chord array
     for osc_group in pad_chord_array:
@@ -791,7 +915,7 @@ def switch_feed(new_index):
     pad_chord_array = []
 
                
-
+show_labels = False 
 # video loop 
 while(True):
     # log start time
@@ -809,15 +933,18 @@ while(True):
         # bilateral filter blurs image while preserving edges
         filtered_frame = cv2.bilateralFilter(frame, 15, 50, 50)
         detect_start = perf_counter()
+        
+            
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.1,
+            conf=.4,
             persist=True,
             tracker="bytetrack.yaml",
-            verbose=False
+            verbose=False,
+            device = "mps"
         )[0]
-        # detect_elapsed = perf_counter() - detect_start
+        detect_elapsed = perf_counter() - detect_start
         # print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
         # cache previous frames
         prev_frames_array.append(frame.copy())
@@ -828,7 +955,7 @@ while(True):
         
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
         draw_start = perf_counter()
-        image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
+        image_with_trails = draw_trails1(frame, H, W, object_ids_array_sorted_close_to_far)
         draw_elapsed = perf_counter() - draw_start
         # print(f"draw cycle done in {draw_elapsed:0.3f}s.")
 
@@ -841,18 +968,28 @@ while(True):
         # print(pad_chord_array)
         # print(current_vehicle_array)
         
-        # quantize_start =  perf_counter()
-        quantized_frame_pixel_proportions = quantize2(image_with_trails)
-        modify_oscs(quantized_frame_pixel_proportions)
-        # quantize_elapsed = perf_counter() - quantize_start 
-        # print(f"quntize cycle done in {quantize_elapsed:0.3f}s.")
+        quantize_start =  perf_counter()
+        # only update px proportions when yolo runs quickly
+        if current_frame_number == 0 or detect_elapsed < .056:
+            print("QUANT")
+            quantized_frame_pixel_proportions = quantize2(image_with_trails)
+        # quantized_frame_pixel_proportions = quantize3(image_with_trails, n_colors=5, size=(64, 36))
+        modify_pad_oscs(quantized_frame_pixel_proportions)
+        quantize_elapsed = perf_counter() - quantize_start 
+        # print(f"quntize px cycle done in {quantize_elapsed:0.3f}s.")
+        total_processing_time = detect_elapsed + quantize_elapsed + draw_elapsed
+        print(f"total processing time {total_processing_time:0.3f}s.")
+        if total_processing_time > (1 / source_frame_rate):
+            print('processing time excedes frame interval')
+            print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
+            print(f"draw cycle done in {draw_elapsed:0.3f}s.")
+            print(f"quntize px cycle done in {quantize_elapsed:0.3f}s.")
+        if show_labels == False:
+            cv2.imshow('frame', image_with_trails)
+        elif show_labels == True:
+            labeled_img = draw_labels(image_with_trails, H, W)
+            cv2.imshow('frame', labeled_img)
 
-        # Display the resulting frame
-        # if 0xFF == ord('l'):
-        #     print('this fires')
-        #     cv2.imshow('frame', labeled_img)
-        # else:
-        cv2.imshow('frame', image_with_trails)
        
         # wait only for whatever time is left in this frame's budget
         elapsed = time.perf_counter() - start
@@ -869,6 +1006,9 @@ while(True):
             s.stop()
             s.shutdown()
             break
+        elif key == ord('l'):
+            show_labels = not show_labels
+            print(show_labels)
         elif key == ord('n'):
             stop_pad_chord_array(pad_chord_array)
             pad_chord_array = []
