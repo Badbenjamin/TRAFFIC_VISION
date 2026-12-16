@@ -9,6 +9,7 @@ from sklearn.utils import shuffle
 from collections import deque
 from collections import Counter
 from time import perf_counter
+import pyo 
 
 model = YOLO("yolov8n-seg.pt") 
 
@@ -39,9 +40,9 @@ url_9 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_083/playlist.m3u8'
 
 # at north of croton 
 # url_10 = 'https://s9.nysdot.skyvdn.com/rtplive/R8_098/playlist.m3u8'
-
-# 2 
-vcap = cv2.VideoCapture(url_2, cv2.CAP_FFMPEG)
+url_arr = [url_2, url_3, url_4, url_5]
+url_index = 0
+vcap = cv2.VideoCapture(url_5, cv2.CAP_FFMPEG)
 
 source_frame_rate = vcap.get(cv2.CAP_PROP_FPS)
 width = int(vcap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -55,7 +56,7 @@ detected_vehicles_dict = {}
 
 # TOTAL FRAME COUNT AND CACHE OF 30 PREV FRAME IMAGES
 current_frame_number = 0
-trail_lenght_frames = 10
+trail_lenght_frames = 15
 # prev_frames_array[-1] newest frame
 # prev_frames_array[0] oldest frame 
 prev_frames_array = deque(maxlen=trail_lenght_frames)
@@ -65,6 +66,8 @@ frame_time = 1.0 / TARGET_FPS
 # print('sfr',source_frame_rate)
 if not vcap.isOpened():
    print("File Cannot be Opened")
+
+
 
 # image processing functions
 # split into process frame, 
@@ -165,7 +168,7 @@ def return_direction(current_object, frame_range, current_frame):
     current_object_xy_array = current_object['xy_coords']
     current_object_last_frame = current_object['last_recorded_frame']
     close_threshold = 4
-    far_threshold = 1
+    far_threshold = 2
     # print(current_object_last_frame)
     if len(current_object_xy_array) >= frame_range:
         current_frame_y = current_object_xy_array[-1][1]
@@ -210,7 +213,7 @@ def draw_labels(img, H, W, font_scale=0.5, thickness=1):
             continue
 
         x, y = obj['xy_coords'][-1][:2]
-        direction = obj.get('direction', 'NO_DIRECTION')
+        direction = obj.get('direction_mode', 'NO_DIRECTION')
         text = f"ID {object_id} {direction}"
 
         (tw, th), base = cv2.getTextSize(text, FONT, font_scale, thickness)
@@ -221,9 +224,9 @@ def draw_labels(img, H, W, font_scale=0.5, thickness=1):
         cv2.putText(img, text, (tx, ty), FONT, font_scale,
                     DIRECTION_COLORS.get(direction, (255, 255, 255)), thickness, cv2.LINE_AA)
     return img
-    
-# might need to add bounding boxes to improve performance so as not to copy whole images for composite
-def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
+
+# dt1
+def draw_trails1(frame, H, W, object_ids_sorted_close_to_far_array):
     
     img = frame.copy()
     if not object_ids_sorted_close_to_far_array or not detected_vehicles_dict or not prev_frames_array:
@@ -313,6 +316,119 @@ def draw_trails(frame, H, W, object_ids_sorted_close_to_far_array):
         return img
     else:
         return img
+    
+# might need to add bounding boxes to improve performance so as not to copy whole images for composite
+def draw_trails2(frame, H, W, object_ids_sorted_close_to_far_array):
+    
+    img = frame.copy()
+    if not object_ids_sorted_close_to_far_array or not detected_vehicles_dict or not prev_frames_array:
+        return img
+    
+    if object_ids_sorted_close_to_far_array is not None and len(detected_vehicles_dict.keys()) > 0 and len(prev_frames_array) > 0:
+        
+        # loop through array of sorted object ids, starting with FURTHEST
+        # draw furhtest objects first so closer ones can be layerd on top
+        # prev_frames_oldest_to_newest = list(prev_frames_array)
+        prev_frames_newest_to_oldest = list(prev_frames_array)[::-1]
+        ids_sorted_far_to_close = object_ids_sorted_close_to_far_array[::-1]
+        for i, detected_object_id in enumerate(ids_sorted_far_to_close):
+            current_object = detected_vehicles_dict[detected_object_id]
+            if current_object is None:
+                continue
+            direction_mode= current_object['direction_mode']
+
+            if direction_mode not in ("AWAY", "TOWARDS"):
+                current_object['visible_trail'] = 0                           # restart the reveal
+                continue
+            # print(detected_object_id, direction_mode)
+            current_object_polygons_array_n_to_o = list(current_object['polys'])[::-1]
+            # current_object_polygons_array_o_to_n = list(current_object['polys'])
+
+            # reveal one more segment per frame, capped by what exists
+            current_object['visible_trail'] = min(current_object.get('visible_trail', 0) + 1, len(current_object_polygons_array_n_to_o), trail_lenght_frames)
+
+            # is this a number? 
+            trail = current_object['visible_trail']
+            print('trail', trail)
+            # print(detected_object_id, direction)
+
+            # age 0 = newest; poly k pairs with frame k from the newest end
+            # how does this work? age is i and poly, past 
+            pairs = [(age, poly, past_frame)
+                    for age, (poly, past_frame) in enumerate(zip(current_object_polygons_array_n_to_o[:trail], prev_frames_newest_to_oldest))]
+            print('what are pairs?', pairs)
+
+            if direction_mode == "TOWARDS":
+                pairs.reverse()                                  # oldest drawn first, newest on top
+            # polygons = None
+            # previous_frames = None
+            # continue_render = True
+            # Why is away popping on? 
+            # if direction_mode == "AWAY":  
+            #     polygons = current_object_polygons_array_n_to_o
+            #     previous_frames = prev_frames_newest_to_oldest
+            # elif direction_mode == "TOWARDS":
+            #     polygons = current_object_polygons_array_o_to_n
+            #     previous_frames = prev_frames_oldest_to_newest
+            # else:
+            #     continue_render = False
+
+            # x = current_object['xy_coords'][-1][0]
+            # y = current_object['xy_coords'][-1][1]
+            # if previous_frames and (len(previous_frames) is not len(polygons)):
+            #     print(len(previous_frames), len(polygons))
+            # number_of_saved_polys = len(polygons)
+            # will need to reverse something depending on VEHICLE DIRECTION ****
+            # if continue_render and (len(prev_frames_newest_to_oldest) >= len(polygons)):
+            for age, polygon_points, past_frame in pairs:
+                # buffer so that old objects can still draw from the 30 frame cache?
+                # what if frames (poly save) are skipped but object is still tracked?
+                # if j <= len(previous_frames):
+                    # grab frame that correstponds to when poly was recorded
+                    # go only as far back as polygon points
+                    # currently this starts at the first frame
+                    # if direction_mode == "AWAY":
+                    #     frame_from_the_past = previous_frames[j]
+                    # elif direction_mode == "TOWARDS":
+                    #     start_index = (len(previous_frames) - len(polygons)) + j
+                    #     # print('si', start_index)
+                    #     frame_from_the_past = previous_frames[start_index]
+
+                    # CLAUDE
+                poly32 = np.asarray(polygon_points, np.int32)
+                # return smallest rect containing the object in x,y, width, height format (top left corner plus w & h)
+                x, y, w, h = cv2.boundingRect(poly32)
+                x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, W), min(y + h, H)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                # init masks
+                # obj1_bg0_mask = np.zeros((H,W), np.uint8) # old code
+                # obj1_bg0_mask = np.zeros((y1 - y0, x1 - x0), np.uint8) # OLD CODE
+                mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+                
+                # assign 1s to object, 0s to bg
+                # cv2.fillPoly(obj1_bg0_mask, [polygon_points], 1) # OLD CODE
+                cv2.fillPoly(mask, [poly32 - (x0, y0)], 255) #
+                                    
+
+                # IS THIS RIGHT?
+                # opacity: 1.0 at j = 0 (newest), falling to 0.0 at j = 10 (oldest)
+                if direction_mode == "AWAY":
+                    visibility = max(0.0, 1.0 - age / trail_lenght_frames)
+                elif direction_mode == "TOWARDS":
+                    visibility = max(0.0, age / trail_lenght_frames)
+
+
+                # CLAUDE
+                object = img[y0:y1, x0:x1]                             # view, not a copy
+                old = past_frame[y0:y1, x0:x1]
+                blended = cv2.addWeighted(old, visibility, object, 1.0 - visibility, 0)
+                
+                cv2.copyTo(blended, mask, object)
+                        
+    # THINK ABOUT RELATIONSHIP BETWEEN NUMBER OF POLYS AND HOW LONG THE CUTOUT IMG PERSISTS
+        return img
+    
 
 def create_detected_vehicle_dict(result, current_frame_number):
 
@@ -324,7 +440,8 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      'direction' : [],
                      'direction_mode' : None,
                      'polys' : deque(maxlen=trail_lenght_frames),
-                     "xy_coords" : []
+                     "xy_coords" : [],
+                     "osc_trig" : False
                 }
             
             object_ids = result.boxes.id.int().cpu().tolist()
@@ -356,9 +473,10 @@ def create_detected_vehicle_dict(result, current_frame_number):
                      detected_vehicles_dict[obj_id]['last_recorded_frame'] = current_frame_number
                     #  how do i write direction? 
                      lookup_window = 3
+                     detection_list_len_min = 3
                      if len(detected_vehicles_dict[obj_id]['xy_coords']) >= lookup_window:
                          detected_vehicles_dict[obj_id]['direction'].append(return_direction(detected_vehicles_dict[obj_id], lookup_window, current_frame_number))
-                     if len(detected_vehicles_dict[obj_id]['direction']) > 0:
+                     if len(detected_vehicles_dict[obj_id]['direction']) > detection_list_len_min:
                          detected_vehicles_dict[obj_id]['direction_mode'] = Counter(detected_vehicles_dict[obj_id]['direction']).most_common(1)[0][0]
                     # maybe a better idea to pop on and pop off polys once object is detected and later lost
                      if detected_vehicles_dict[obj_id]['direction_mode']:
@@ -400,7 +518,7 @@ def clear_expired_detected_objects(result, detected_vehicles_dict, current_frame
          return
 
 GRACE_FRAMES = 10
-POP_INTERVAL = 3
+POP_INTERVAL = 1
 # split into clear objects and pop remaining frames, which will occur before object is cleared.
 def clear_expired_detected_objects2(result, detected_vehicles_dict, current_frame_number):
     if not detected_vehicles_dict:
@@ -464,8 +582,340 @@ def quantize(frame):
     # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
     return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
+def quantize2(frame):
+    n_colors = 8
+    img = frame.copy() 
+    img_RBG = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    # normalize pixels from 0-1
+    img_RBG_np = np.array(img_RBG, dtype=np.float64) / 255
+
+    # Load Image and transform to a 2D numpy array.
+    h, w, c = tuple(img_RBG_np.shape)
+    assert c == 3
+    image_array = np.reshape(img_RBG_np, (h * w, c))
+
+    image_array_sample = shuffle(image_array, random_state=0, n_samples=1_000)
+    kmeans = KMeans(n_clusters=n_colors, random_state=0).fit(image_array_sample)
+
+    # print('cluster centers', kmeans.cluster_centers_)
+
+    # t0 = time()
+    labels = kmeans.predict(image_array)
+    # print('labels', labels)
+    
+
+    counts = np.bincount(labels, minlength=n_colors)
+    # print(counts)
+    proportions = sorted([float(round(((count / (h*w)) * 100), 2)) for count in counts], reverse=True)
+    return proportions
+    # def recreate_image(codebook, labels, h, w):
+    #     """Recreate the (compressed) image from the code book & labels"""
+    #     return codebook[labels].reshape(h, w, -1)
+    # # recreate img, turn 0-1 pixels back into 0-255, set as 8-bit, then convert back to BGR
+    # return cv2.cvtColor((recreate_image(kmeans.cluster_centers_, labels, h, w)*255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+
+def quantize3(frame, n_colors=8, size=(64, 36)):
+    small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)   # ~2,300 pixels
+    pixels = small.reshape(-1, 3).astype(np.float32) / 255          # BGR is fine, we only need clusters
+
+    kmeans = KMeans(n_clusters=n_colors, n_init=1, random_state=0).fit(pixels)
+    counts = np.bincount(kmeans.labels_, minlength=n_colors)
+
+    proportions = np.sort(counts / counts.sum() * 100)[::-1]
+    return np.round(proportions, 2).tolist()
+
+# SOUND
+
+# Creates a Server object with default arguments.
+s = pyo.Server(duplex=0, buffersize=1024) 
+
+# pyo.pa_list_devices()
+# s.setOutputDevice(1)
+# Boots the server. This step initializes audio and midi streams.
+# Audio and midi configurations (if any) must be done before that call.
+s.boot()
+# print(s)
+
+# Starts the server. This step activates the server processing loop.
+s.start()
+
+# can i acomplish this without creating a new array, just using detected_vehicles_dict?
+# eventually, this array should contain info that modulates the sound of the osc
+# def create_current_vehicle_array(detected_vehicles_dict, current_frame_number):
+#     # detected_vehicles_list = list(detected_vehicles_dict.values())
+#     currently_tracked_vehicles = []
+#     for vehicle_id in detected_vehicles_dict:
+#         current_vehicle = detected_vehicles_dict[vehicle_id]
+#         current_vehicle_last_recorded_frame = current_vehicle['last_recorded_frame']
+#         if (vehicle_id not in currently_tracked_vehicles) and (current_vehicle_last_recorded_frame == current_frame_number):
+#             currently_tracked_vehicles.append((vehicle_id, 'not_playing'))
+#         elif (vehicle_id in currently_tracked_vehicles) and (current_vehicle_last_recorded_frame == current_frame_number):
+#             currently_tracked_vehicles.remove(vehicle_id)
+#     return currently_tracked_vehicles
+
+C_MAJOR_HZ = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25]
+#              C4      D4      E4      F4      G4      A4      B4      C5
+C3_PENTATONIC_HZ = [130.81, 146.83, 164.81, 196.00, 220.00, 261.63]
+C2_PENTATONIC_HZ = [65.41, 73.42, 82.41, 98.00, 110.00, 130.81]
+C2_BASS_HZ = [65.41, 98.00, 130.81]
+#                    C2     D2     E2     G2     A2      C3
+# C_PENTATONIC_HZ_LEAD = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50]
+#   C4      D4      E4      G4     A4     C5
+C_PENTATONIC_HZ_LEAD = [261.63, 329.63, 293.66, 440.0, 392.0, 587.33, 523.25,783.99, 659.25, 1046.50, 880.00]
+lead_note_index = 0
+bass_note_index = 0
+step = 1
+# current_note = len(c)
+
+# Split up lead and bass oscs so they can be filtered separately?
+# filter speed and depth affected by len(detected vehicles)?
+active_oscillators = {}
+max_lead_mul = 0.16
+def start_lead_osc(object_id, current_note_hz):
+    if object_id not in active_oscillators:
+
+        freq = current_note_hz 
+        # print(object_id, freq)
+        adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=max_lead_mul)
+        osc = pyo.Sine(freq=freq, mul=adsr)
+        pan = pyo.Pan(osc, outs=2, pan=0.5, spread=0.5).out()
+        adsr.play()
+        active_oscillators[object_id] =(osc, adsr, freq, pan)
+max_bass_mul = .06
+def start_bass_osc(object_id, current_note_hz):
+    if object_id not in active_oscillators:
+
+        freq = current_note_hz 
+        # print(object_id, freq)
+        adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=max_bass_mul)
+        osc = pyo.SineLoop(freq=current_note_hz, feedback=0.3, mul=adsr)
+        pan = pyo.Pan(osc, outs=2, pan=0.5, spread=0.5).out()
+        # osc = pyo.SuperSaw(freq=freq, detune=0.0, bal=0.7,  mul=adsr).out()
+        # osc = pyo.FM(carrier=freq, ratio=0.5, index=3).out()
+        adsr.play()
+        active_oscillators[object_id] =(osc, adsr, freq, pan)
+       
+        # print(f"Started osc {object_id}")
+
+# how do i let the tone trail off without abrupt cutoff?
+def stop_osc(object_id):
+    if object_id in active_oscillators:
+        osc, adsr, freq, pan = active_oscillators[object_id]
+        # stop after sound trails out?
+        adsr.stop()
+        del active_oscillators[object_id]
+        # print(f"stopped osc {object_id}")
+
+def pingpong_index(k, n):
+    # period is one full trip up and back on scale array
+    period = 2 * (n - 1)
+    # this wraps i back to 0 after it excedes the lenght of the period
+    i = k % period
+    # if i is less than len(n) return i going up
+    # if i is greater than len(n) return the mirrored value 
+    return i if i < n else period - i
+
+def start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number):
+    global lead_note_index
+    global bass_note_index
+    # current_note_index = (len(C_MAJOR_HZ) + 1) % (last_note_index + 1)
+    # print('cni',current_note_index)
+    # current_note_hz = C_MAJOR_HZ[current_note_index - 1]
+    current_vehicle_array = list(detected_vehicles_dict.keys())
+    if len(current_vehicle_array) > 0:
+        for i, vehicle_id in enumerate(current_vehicle_array):
+            # print('vid',vehicle_id)
+            current_vehicle = detected_vehicles_dict[vehicle_id]
+            last_recorded_frame = current_vehicle['last_recorded_frame']
+            osc_trig = current_vehicle['osc_trig']
+            direction_mode = current_vehicle['direction_mode']
+            # print(vehicle_id, direction_mode)
+            # needs to only add one osc, hence osc trig flip
+            # how do i update volume so that it increases on TOWARDS and decreases for AWAY?
+            # MAYBE SPLIT THIS UP
+            if last_recorded_frame == current_frame_number and not osc_trig:
+                if direction_mode == 'AWAY':
+                    current_note_index = pingpong_index(lead_note_index, len(C_PENTATONIC_HZ_LEAD))
+                    current_note_hz = C_PENTATONIC_HZ_LEAD[current_note_index]
+                    start_lead_osc(vehicle_id, current_note_hz)
+                    detected_vehicles_dict[vehicle_id]['osc_trig'] = True
+                    lead_note_index  += 1
+                elif direction_mode == 'TOWARDS':
+                    current_note_index = pingpong_index(bass_note_index * step, len(C2_BASS_HZ))
+                    current_note_hz = C2_BASS_HZ[current_note_index]
+                    start_bass_osc(vehicle_id, current_note_hz)
+                    detected_vehicles_dict[vehicle_id]['osc_trig'] = True
+                    bass_note_index  += 1
+
+            elif (current_frame_number > last_recorded_frame and osc_trig):
+                # fade out before stop?
+                stop_osc(vehicle_id)
+                detected_vehicles_dict[vehicle_id]['osc_trig'] = False
+
+def modify_active_oscs(detected_vehicles_dict):
+    # pan, towards/away volume shift
+    for vehicle_id in detected_vehicles_dict:
+        current_vehicle = detected_vehicles_dict[vehicle_id]
+        current_x = current_vehicle['xy_coords'][-1][0]
+        current_y = current_vehicle['xy_coords'][-1][1]
+        middle = width / 2
+        left = 0
+        right = width
+        if vehicle_id in active_oscillators.keys():
+            current_osc_group = active_oscillators[vehicle_id]
+            current_osc = active_oscillators[vehicle_id][0]
+            current_pan = active_oscillators[vehicle_id][3]
+            current_adsr = active_oscillators[vehicle_id][1]
+            # print(current_osc)
+            # print(current_adsr)
+            # left pan
+            if current_x <= middle:
+                pan_val = mapV(current_x, left, middle, 0 , .5)
+                active_oscillators[vehicle_id][3].value = pan_val
+            # right pan
+            elif current_x > middle:
+                pan_val = mapV(current_x, middle, right, .5 , 1)
+                active_oscillators[vehicle_id][3].value = pan_val
+            # print(vehicle_id, active_oscillators[vehicle_id][3].value)
+            # VOLUME
+            if isinstance(current_osc, pyo.SineLoop): # bass
+                # print('b',current_adsr.mul)
+                new_mul = mapV(current_y,0, height, 0.0, max_bass_mul)
+                active_oscillators[vehicle_id][1].mul = new_mul
+            elif isinstance(current_osc, pyo.Sine): # lead
+                # print('l',current_adsr.mul)
+                new_mul = mapV(current_y,0, height, 0.0, max_lead_mul)
+                active_oscillators[vehicle_id][1].mul = new_mul
+                # print('l2',current_adsr.mul)
+pad_chord_array = []
+
+def build_additive_note_group(fundamental):
+    # lets say fund is c3 (130.81hz)
+    # how to take changing proportions and turn them into active modulation on oscs?
+    # could make oscs in a loop
+    pad_osc_array = []
+    fund_vol = .04
 
 
+    # fundamental
+    fund_adsr  = pyo.Adsr(attack=0.1, decay=0.1, sustain=0.7, release=1.5, dur=0.0, mul=fund_vol)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    # lfo filter should go 20hz above and 20 below?
+    fund_lfo = pyo.LFO(freq=2, sharp=0.5, type=3, mul=100, add=fundamental)
+    fundamental_osc = pyo.Sine(freq=fundamental, mul=fund_adsr)
+    fund_filt = pyo.Biquad(fundamental_osc, freq=fund_lfo, q=4, type=0).out() 
+    fund_osc_tup = (fund_adsr, fundamental_osc, fund_lfo, fund_filt)
+    pad_osc_array.append(fund_osc_tup)
+
+
+    two_adsr  = pyo.Adsr(attack=0.3, decay=0.3, sustain=0.5, release=0.2, dur=0.0, mul=fund_vol/2)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    two_lfo = pyo.LFO(freq=3, sharp=0.5, type=3, mul=100, add=fundamental * 2)
+    two_osc = pyo.Sine(freq=fundamental * 2, mul=two_adsr)
+    two_filt = pyo.Biquad(two_osc, freq=two_lfo, q=4, type=0).out()
+    two_osc_tup = (two_adsr, two_osc, two_lfo, two_filt)
+    pad_osc_array.append(two_osc_tup)
+
+    three_adsr  = pyo.Adsr(attack=0.3, decay=0.3, sustain=0.5, release=0.2, dur=0.0, mul=fund_vol/3)
+    # filter add is the lfo center hz, mul is the range in hz from the center that it sweeps
+    three_lfo = pyo.LFO(freq=4, sharp=0.5, type=3, mul=100, add=fundamental * 3)
+    three_osc = pyo.Sine(freq=fundamental * 3, mul=three_adsr)
+    three_filt = pyo.Biquad(three_osc, freq=three_lfo, q=4, type=0).out()
+    three_osc_tup = (three_adsr, three_osc, three_lfo, three_filt)
+    pad_osc_array.append(three_osc_tup)
+
+    four_adsr = pyo.Adsr(attack=0.4, decay=0.3, sustain=0.5, release=0.3, dur=0.0, mul=fund_vol/4)
+    four_lfo = pyo.LFO(freq=2.5, sharp=0.5, type=3, mul=100, add=fundamental * 4)
+    four_osc = pyo.Sine(freq=fundamental * 4, mul=four_adsr)
+    four_filt = pyo.Biquad(four_osc, freq=four_lfo, q=4, type=0).out()
+    four_osc_tup = (four_adsr, four_osc, four_lfo, four_filt)
+    pad_osc_array.append(four_osc_tup)
+
+    five_adsr = pyo.Adsr(attack=0.5, decay=0.3, sustain=0.5, release=0.3, dur=0.0, mul=fund_vol/5)
+    five_lfo = pyo.LFO(freq=3.5, sharp=0.5, type=3, mul=100, add=fundamental * 5)
+    five_osc = pyo.Sine(freq=fundamental * 5, mul=five_adsr)
+    five_filt = pyo.Biquad(five_osc, freq=five_lfo, q=4, type=0).out()
+    five_osc_tup = (five_adsr, five_osc, five_lfo, five_filt)
+    pad_osc_array.append(five_osc_tup)
+
+    six_adsr = pyo.Adsr(attack=0.6, decay=0.3, sustain=0.5, release=0.4, dur=0.0, mul=fund_vol/6)
+    six_lfo = pyo.LFO(freq=1.8, sharp=0.5, type=3, mul=100, add=fundamental * 6)
+    six_osc = pyo.Sine(freq=fundamental * 6, mul=six_adsr)
+    six_filt = pyo.Biquad(six_osc, freq=six_lfo, q=4, type=0).out()
+    six_osc_tup = (six_adsr, six_osc, six_lfo, six_filt)
+    pad_osc_array.append(six_osc_tup)
+
+    seven_adsr = pyo.Adsr(attack=0.7, decay=0.3, sustain=0.5, release=0.4, dur=0.0, mul=fund_vol/7)
+    seven_lfo = pyo.LFO(freq=2.2, sharp=0.5, type=3, mul=100, add=fundamental * 7)
+    seven_osc = pyo.Sine(freq=fundamental * 7, mul=seven_adsr)
+    seven_filt = pyo.Biquad(seven_osc, freq=seven_lfo, q=4, type=0).out()
+    seven_osc_tup = (seven_adsr, seven_osc, seven_lfo, seven_filt)
+    pad_osc_array.append(seven_osc_tup)
+
+    eight_adsr = pyo.Adsr(attack=0.8, decay=0.3, sustain=0.5, release=0.5, dur=0.0, mul=fund_vol/8)
+    eight_lfo = pyo.LFO(freq=2.8, sharp=0.5, type=3, mul=100, add=fundamental * 8)
+    eight_osc = pyo.Sine(freq=fundamental * 8, mul=eight_adsr)
+    eight_filt = pyo.Biquad(eight_osc, freq=eight_lfo, q=4, type=0).out()
+    eight_osc_tup = (eight_adsr, eight_osc, eight_lfo, eight_filt)
+    pad_osc_array.append(eight_osc_tup)
+
+    pad_chord_array.append(pad_osc_array)
+    
+
+# first note of chord
+build_additive_note_group(float(130.81))
+build_additive_note_group(float(164.81))
+build_additive_note_group(float(220.00))
+
+def play_pad_chord_array(pad_chord_array):
+    # print('playing')
+    for osc_note_array in pad_chord_array:
+        for adsr, osc, lfo, filt in osc_note_array:
+            adsr.play()
+
+max_chord_mul = .04
+def modify_pad_oscs(px_proportions):
+    # print(px_proportions)
+    # loop through osc groups (notes) in pad chord array
+    for osc_group in pad_chord_array:
+        # 8 oscs per note, 8 proportions
+        for (adsr, osc, lfo, filt), proportion in zip(osc_group, px_proportions):
+            # new_mul = proportion / 100
+            # print(adsr, rounded_proportion)
+            osc.mul = mapV(proportion, 0, 100, .0, max_chord_mul)
+            lfo.freq = mapV(proportion, 0, 100, 2, .1)
+            filt.q = mapV(proportion, 0, 100, 1, 10)
+            # detune cents?
+            # print(osc.mul)
+
+def stop_pad_chord_array(pad_chord_array):
+    for osc_note_array in pad_chord_array:
+        for adsr, osc, lfo, filt  in osc_note_array:
+            adsr.stop()
+
+
+
+play_pad_chord_array(pad_chord_array)
+
+def switch_feed(new_index):
+    global detected_vehicles_dict
+    global active_oscillators
+    global pad_chord_array
+    global vcap, url_index
+    new_cap = cv2.VideoCapture(url_arr[new_index])
+    if not new_cap.isOpened():              # keep the old feed if the new one fails
+        print("could not open", url_arr[new_index])
+        new_cap.release()
+        return
+    vcap.release()
+    vcap = new_cap
+    url_index = new_index
+    detected_vehicles_dict = {}
+    active_oscillators = {}
+    pad_chord_array = []
+
+               
+show_labels = False 
 # video loop 
 while(True):
     # log start time
@@ -479,26 +929,25 @@ while(True):
 
     
     if not ret or frame is not None:
-        # print('cfn', current_frame_number)
+        
         # bilateral filter blurs image while preserving edges
         filtered_frame = cv2.bilateralFilter(frame, 15, 50, 50)
         detect_start = perf_counter()
+        
+            
         result_w_tracking =model.track(
             frame,
             classes=[0,1,2,3,4,5,7],
-            conf=.07,
+            conf=.4,
             persist=True,
             tracker="bytetrack.yaml",
-            verbose=False
+            verbose=False,
+            device = "mps"
         )[0]
         detect_elapsed = perf_counter() - detect_start
         # print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
-        # cache previous (30) frames
+        # cache previous frames
         prev_frames_array.append(frame.copy())
-        # print(detected_vehicles_dict.keys())
-        
-        # print(f"done in {time.time() - model_time:0.3f}s.")
-        # NEW IMAGE
         
         # detections_frame = processFrame(filtered_frame, H, W, result_w_tracking)
         create_detected_vehicle_dict(result_w_tracking, current_frame_number)
@@ -506,31 +955,75 @@ while(True):
         
         object_ids_array_sorted_close_to_far = create_obj_ids_sorted_arr_close_to_far(width, height, detected_vehicles_dict)
         draw_start = perf_counter()
-        image_with_trails = draw_trails(frame, H, W, object_ids_array_sorted_close_to_far)
+        image_with_trails = draw_trails1(frame, H, W, object_ids_array_sorted_close_to_far)
         draw_elapsed = perf_counter() - draw_start
         # print(f"draw cycle done in {draw_elapsed:0.3f}s.")
+
         # labeled_img = draw_labels(image_with_trails, H, W)
-
+        # SOUND
         
-        # print(object_ids_array_sorted_close_to_far)
-        # print(len(detected_vehicles_dict.keys()))
-        # print([(detected_vehicle_id, detected_vehicles_dict[detected_vehicle_id]['last_recorded_frame']) for detected_vehicle_id in detected_vehicles_dict])
-        # [print(vehicle_id , detected_vehicles_dict[vehicle_id]['last_recorded_frame']) for vehicle_id in list(detected_vehicles_dict)]
-        # quantized_frame = quantize(image_with_trails)
+        # fade out instead of cutoff would be nice
+        start_stop_osc_for_each_vehicle(detected_vehicles_dict, current_frame_number)
+        modify_active_oscs(detected_vehicles_dict)
+        # print(pad_chord_array)
+        # print(current_vehicle_array)
+        
+        quantize_start =  perf_counter()
+        # only update px proportions when yolo runs quickly
+        if current_frame_number == 0 or detect_elapsed < .056:
+            print("QUANT")
+            quantized_frame_pixel_proportions = quantize2(image_with_trails)
+        # quantized_frame_pixel_proportions = quantize3(image_with_trails, n_colors=5, size=(64, 36))
+        modify_pad_oscs(quantized_frame_pixel_proportions)
+        quantize_elapsed = perf_counter() - quantize_start 
+        # print(f"quntize px cycle done in {quantize_elapsed:0.3f}s.")
+        total_processing_time = detect_elapsed + quantize_elapsed + draw_elapsed
+        print(f"total processing time {total_processing_time:0.3f}s.")
+        if total_processing_time > (1 / source_frame_rate):
+            print('processing time excedes frame interval')
+            print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
+            print(f"draw cycle done in {draw_elapsed:0.3f}s.")
+            print(f"quntize px cycle done in {quantize_elapsed:0.3f}s.")
+        # quantized_img = quantize(image_with_trails)
+        if show_labels == False:
+            cv2.imshow('frame', image_with_trails)
+        elif show_labels == True:
+            labeled_img = draw_labels(image_with_trails, H, W)
+            cv2.imshow('frame', labeled_img)
 
-        # Display the resulting frame
-        cv2.imshow('frame', image_with_trails)
        
-        
-
         # wait only for whatever time is left in this frame's budget
         elapsed = time.perf_counter() - start
         delay_ms = max(1, int((frame_time - elapsed) * 1000))
         # count total frames
         current_frame_number += 1
         # Press q to close the video windows before it ends if you want
-        if cv2.waitKey(delay_ms) & 0xFF == ord('q'):
+        key = cv2.waitKey(1) & 0xFF
+        if cv2.waitKey(delay_ms) & key == ord('q'):
+            stop_pad_chord_array(pad_chord_array)
+            pad_chord_array = []
+            active_oscillators = {}
+            detected_vehicles_dict = {}
+            s.stop()
+            s.shutdown()
             break
+        elif key == ord('l'):
+            show_labels = not show_labels
+            print(show_labels)
+        elif key == ord('n'):
+            stop_pad_chord_array(pad_chord_array)
+            pad_chord_array = []
+            active_oscillators = {}
+            detected_vehicles_dict = {}
+            s.stop()
+            s.shutdown()
+            switch_feed((url_index + 1) % len(url_arr))
+            s.boot()
+            s.start()
+            build_additive_note_group(float(130.81))
+            build_additive_note_group(float(164.81))
+            build_additive_note_group(float(220.00))
+            play_pad_chord_array(pad_chord_array)
     else:
         print("Frame is None")
         break
