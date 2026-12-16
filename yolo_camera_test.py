@@ -984,6 +984,7 @@ while(True):
             print(f"obj detect cycle done in {detect_elapsed:0.3f}s.")
             print(f"draw cycle done in {draw_elapsed:0.3f}s.")
             print(f"quntize px cycle done in {quantize_elapsed:0.3f}s.")
+        # quantized_img = quantize(image_with_trails)
         if show_labels == False:
             cv2.imshow('frame', image_with_trails)
         elif show_labels == True:
